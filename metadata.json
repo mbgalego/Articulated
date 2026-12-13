@@ -1,0 +1,6 @@
+{
+  "name": "Kingpin Haul",
+  "description": "3D 3/4 isometric articulated trailer truck maneuvering game with realistic kingpin physics, camera rotation, obstacles, and uphill/downhill roads.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
