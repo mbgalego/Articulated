@@ -215,7 +215,7 @@ export const TitleMenu: React.FC<TitleMenuProps> = ({
 
           <div className="flex flex-col gap-1 text-xs text-slate-400">
             <div className="flex items-center gap-2 font-mono-tabular text-slate-300">
-              <span>v1.1</span>
+              <span>v1.2</span>
               <span aria-hidden="true">·</span>
               <span>by Miguel Galego</span>
             </div>

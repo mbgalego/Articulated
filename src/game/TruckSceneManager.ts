@@ -606,6 +606,7 @@ export class TruckSceneManager {
   }
 
   public enterEditorMode(route: RouteDef, callbacks: EditorCallbacks): void {
+    this.clearAllInputs();
     this.editorActive = true;
     this.editorCallbacks = callbacks;
     this.editorTool = 'select';
@@ -777,11 +778,7 @@ export class TruckSceneManager {
 
   public resetTruck(): void {
     this.physics.reset();
-    this.virtualInput.steerTargetNorm = null;
-    this.virtualInput.throttle = 0;
-    this.virtualInput.reverse = 0;
-    this.virtualInput.brake = 0;
-    this.virtualInput.handbrake = false;
+    this.clearAllInputs();
     this.state = createInitialPhysicsState(
       this.currentRoute,
       this.terrain,
@@ -1824,11 +1821,7 @@ export class TruckSceneManager {
       this.resetTruck();
     } else {
       this.syncMenuModelVisibility();
-      this.virtualInput.steerTargetNorm = null;
-      this.virtualInput.throttle = 0;
-      this.virtualInput.reverse = 0;
-      this.virtualInput.brake = 0;
-      this.virtualInput.handbrake = false;
+      this.clearAllInputs();
       this.lastTime = performance.now();
       this.resetCameraAngle();
       this.emitTelemetry(true);
@@ -1894,9 +1887,26 @@ export class TruckSceneManager {
     this.targetCamDistance = this.isDoubleTrailer() ? 38 : 34;
   }
 
+  private clearAllInputs(): void {
+    this.keys = {};
+    this.virtualInput.throttle = 0;
+    this.virtualInput.reverse = 0;
+    this.virtualInput.brake = 0;
+    this.virtualInput.steer = 0;
+    this.virtualInput.steerTargetNorm = null;
+    this.virtualInput.handbrake = false;
+    this.activePointers.clear();
+    this.isDraggingCamera = false;
+    this.prevPinchDist = null;
+    this.prevPinchMid = null;
+    this.editorDrag = null;
+  }
+
   private bindEvents(): void {
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
+    window.addEventListener('blur', this.handleWindowBlur);
+    document.addEventListener('visibilitychange', this.handleVisibilityChange);
     window.addEventListener('resize', this.handleResize);
 
     const dom = this.renderer.domElement;
@@ -1909,6 +1919,16 @@ export class TruckSceneManager {
     dom.addEventListener('webglcontextlost', this.handleContextLost);
     dom.addEventListener('webglcontextrestored', this.handleContextRestored);
   }
+
+  private handleWindowBlur = (): void => {
+    this.clearAllInputs();
+  };
+
+  private handleVisibilityChange = (): void => {
+    if (document.hidden) {
+      this.clearAllInputs();
+    }
+  };
 
   private handleKeyDown = (e: KeyboardEvent): void => {
     const tag = (e.target as HTMLElement | null)?.tagName;
@@ -1929,6 +1949,7 @@ export class TruckSceneManager {
 
   private handleContextMenu = (e: MouseEvent): void => {
     e.preventDefault();
+    this.keys = {};
   };
 
   private updatePointerNdc(clientX: number, clientY: number): void {
@@ -2873,6 +2894,8 @@ export class TruckSceneManager {
 
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
+    window.removeEventListener('blur', this.handleWindowBlur);
+    document.removeEventListener('visibilitychange', this.handleVisibilityChange);
     window.removeEventListener('resize', this.handleResize);
     window.removeEventListener('pointermove', this.handlePointerMove);
     window.removeEventListener('pointerup', this.handlePointerUp);

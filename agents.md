@@ -1,6 +1,6 @@
 # Articulated — Agent & Project Guide
 
-**Articulated** (`v1.1 · by Miguel Galego`) is a 3D 3/4 isometric articulated semi-truck and B-double maneuvering simulator built with React, TypeScript, Tailwind CSS, and Three.js.
+**Articulated** (`v1.2 · by Miguel Galego`) is a 3D 3/4 isometric articulated semi-truck and B-double maneuvering simulator built with React, TypeScript, Tailwind CSS, and Three.js.
 
 ---
 
@@ -89,7 +89,8 @@ Always run both TypeScript type-checking (`tsc --noEmit`) and production build (
   - Never apply CSS `backdrop-filter` / `backdrop-blur` over the active WebGL canvas.
   - Never use decorative `animate-pulse` dots or pill capsules for static metadata (use clean text with `·` separators and `tabular-nums` for numbers).
   - Keep WebGL `<canvas>` mounted in an isolated `div` ref (`mountRef`) and dispose all geometries, materials, textures, and particle pools cleanly in `TruckSceneManager.dispose()`.
+  - Keep steering wheel drag and keyboard state (`steerTargetNorm`, `keys`) decoupled from React state updaters and guaranteed to reset on `lostpointercapture`, `blur`, `visibilitychange`, menu/route switches, and level completion.
 - **Versioning & Documentation (Mandatory on Every Feature/Change)**:
-  - Always increment the app version on every change (`v1.1` → `v1.2`, etc.) in both `src/components/TitleMenu.tsx` and `agents.md`.
+  - Always increment the app version on every change (`v1.2` → `v1.3`, etc.) in both `src/components/TitleMenu.tsx` and `agents.md`.
   - Always keep `agents.md` synchronized with any new files, routes, biomes, vehicle models, or mechanics added to the project.
   - Keep `metadata.json` name unchanged (`"Articulated"` only in `index.html` and UI).

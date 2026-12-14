@@ -78,6 +78,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onVirtualInput,
 }) => {
   const wheelRef = useRef<HTMLDivElement | null>(null);
+  const wheelDegRef = useRef(0);
   const dragStateRef = useRef<{
     pointerId: number;
     prevAngle: number;
@@ -89,10 +90,110 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   const [wheelDeg, setWheelDeg] = useState(0);
   const [pedalActive, setPedalActive] = useState<'brake' | 'gas' | null>(null);
 
-  useEffect(() => {
+  const forceResetWheel = () => {
+    const hadDrag = dragStateRef.current !== null;
+    if (dragStateRef.current) {
+      try {
+        wheelRef.current?.releasePointerCapture(dragStateRef.current.pointerId);
+      } catch {
+        // Ignore if already released
+      }
+      dragStateRef.current = null;
+    }
+    wheelDegRef.current = 0;
     setWheelDeg(0);
     setDraggingWheel(false);
-  }, [route.id]);
+    if (hadDrag) {
+      onVirtualInput({ steer: 0, steerTargetNorm: null });
+    }
+  };
+
+  useEffect(() => {
+    dragStateRef.current = null;
+    wheelDegRef.current = 0;
+    setWheelDeg(0);
+    setDraggingWheel(false);
+    setPedalActive(null);
+    onVirtualInput({
+      steer: 0,
+      steerTargetNorm: null,
+      throttle: 0,
+      reverse: 0,
+      brake: 0,
+      handbrake: false,
+    });
+  }, [route.id, onVirtualInput]);
+
+  useEffect(() => {
+    if (telemetry.completed || showRouteMenu || showFleetMenu) {
+      forceResetWheel();
+      setPedalActive(null);
+      onVirtualInput({
+        steer: 0,
+        steerTargetNorm: null,
+        throttle: 0,
+        reverse: 0,
+        brake: 0,
+        handbrake: false,
+      });
+    }
+  }, [telemetry.completed, showRouteMenu, showFleetMenu, onVirtualInput]);
+
+  useEffect(() => {
+    if (!draggingWheel) return;
+
+    const handleGlobalPointerEnd = (ev: PointerEvent) => {
+      const drag = dragStateRef.current;
+      if (!drag || drag.pointerId !== ev.pointerId) return;
+      dragStateRef.current = null;
+      setDraggingWheel(false);
+      onVirtualInput({ steer: 0, steerTargetNorm: null });
+    };
+
+    const handleWindowBlur = () => {
+      if (!dragStateRef.current) return;
+      dragStateRef.current = null;
+      setDraggingWheel(false);
+      setPedalActive(null);
+      onVirtualInput({
+        steer: 0,
+        steerTargetNorm: null,
+        throttle: 0,
+        reverse: 0,
+        brake: 0,
+        handbrake: false,
+      });
+    };
+
+    const handleVisibility = () => {
+      if (document.hidden) handleWindowBlur();
+    };
+
+    window.addEventListener('pointerup', handleGlobalPointerEnd);
+    window.addEventListener('pointercancel', handleGlobalPointerEnd);
+    window.addEventListener('blur', handleWindowBlur);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.removeEventListener('pointerup', handleGlobalPointerEnd);
+      window.removeEventListener('pointercancel', handleGlobalPointerEnd);
+      window.removeEventListener('blur', handleWindowBlur);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [draggingWheel, onVirtualInput]);
+
+  useEffect(() => {
+    return () => {
+      dragStateRef.current = null;
+      onVirtualInput({
+        steer: 0,
+        steerTargetNorm: null,
+        throttle: 0,
+        reverse: 0,
+        brake: 0,
+        handbrake: false,
+      });
+    };
+  }, [onVirtualInput]);
 
   const activeWheelDeg = draggingWheel
     ? wheelDeg
@@ -116,11 +217,16 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   const currentRecord = records[route.id];
 
   const handleWheelPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
     e.stopPropagation();
     if (dragStateRef.current) return;
     const el = wheelRef.current;
     if (!el) return;
-    el.setPointerCapture(e.pointerId);
+    try {
+      el.setPointerCapture(e.pointerId);
+    } catch {
+      // Fallback handled by window pointerup/blur listeners
+    }
 
     const rect = el.getBoundingClientRect();
     const cx = rect.left + rect.width * 0.5;
@@ -130,6 +236,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
     const angle = Math.atan2(dy, dx);
 
     const startingDeg = -telemetry.steerNorm * MAX_WHEEL_DEG;
+    wheelDegRef.current = startingDeg;
     setWheelDeg(startingDeg);
     setDraggingWheel(true);
 
@@ -169,11 +276,13 @@ export const GameHUD: React.FC<GameHUDProps> = ({
     drag.prevX = e.clientX;
     drag.prevY = e.clientY;
 
-    setWheelDeg((prev) => {
-      const next = Math.max(-MAX_WHEEL_DEG, Math.min(MAX_WHEEL_DEG, prev + deltaDeg));
-      onVirtualInput({ steer: 0, steerTargetNorm: -next / MAX_WHEEL_DEG });
-      return next;
-    });
+    const next = Math.max(
+      -MAX_WHEEL_DEG,
+      Math.min(MAX_WHEEL_DEG, wheelDegRef.current + deltaDeg),
+    );
+    wheelDegRef.current = next;
+    setWheelDeg(next);
+    onVirtualInput({ steer: 0, steerTargetNorm: -next / MAX_WHEEL_DEG });
   };
 
   const handleWheelPointerEnd = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -192,8 +301,11 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   };
 
   const handleRestartClick = () => {
+    dragStateRef.current = null;
+    wheelDegRef.current = 0;
     setWheelDeg(0);
     setDraggingWheel(false);
+    setPedalActive(null);
     onVirtualInput({
       steer: 0,
       steerTargetNorm: null,
@@ -802,6 +914,8 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             onPointerMove={handleWheelPointerMove}
             onPointerUp={handleWheelPointerEnd}
             onPointerCancel={handleWheelPointerEnd}
+            onLostPointerCapture={handleWheelPointerEnd}
+            onContextMenu={(e) => e.preventDefault()}
             className="pointer-events-auto relative flex h-[min(262px,42vw)] w-[min(262px,42vw)] items-center justify-center rounded-full touch-none select-none cursor-grab active:cursor-grabbing"
             aria-label="Multi-turn steering wheel"
           >
@@ -904,6 +1018,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 onPointerUp={handleBrakeUp}
                 onPointerLeave={handleBrakeUp}
                 onPointerCancel={handleBrakeUp}
+                onLostPointerCapture={handleBrakeUp}
                 className={`flex h-20 w-20 flex-col items-center justify-between rounded-xl border p-2.5 shadow-xl touch-none select-none transition-transform cursor-pointer ${
                   pedalActive === 'brake'
                     ? 'scale-[0.97] border-red-400 bg-red-600/85 text-white'
@@ -927,6 +1042,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 onPointerUp={handleGasUp}
                 onPointerLeave={handleGasUp}
                 onPointerCancel={handleGasUp}
+                onLostPointerCapture={handleGasUp}
                 className={`flex h-32 w-20 flex-col items-center justify-between rounded-xl border p-2.5 shadow-xl touch-none select-none transition-transform cursor-pointer ${
                   pedalActive === 'gas'
                     ? telemetry.gear === 'R'
