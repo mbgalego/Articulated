@@ -1,7 +1,16 @@
 import * as THREE from 'three';
-import { DOUBLE_TRAILER_SPECS, TRUCK_SPECS } from './physics';
+import { createCabLiveryTexture, createTrailerDecalTexture } from './liveries';
+import {
+  DOUBLE_TRAILER_SPECS,
+  TRACTOR_CATALOG,
+  TRAILER_CATALOG,
+  TRAILER_SPECS,
+  TRUCK_SPECS,
+} from './rigSpecs';
 import { ProceduralTextures } from './textures';
-import { ObstacleDef, TractorId, TrailerId } from './types';
+import { LiveryDef, ObstacleDef, TractorId, TrailerId } from './types';
+
+export { TRACTOR_CATALOG, TRAILER_CATALOG };
 
 export interface TractorModelRefs {
   root: THREE.Group;
@@ -11,6 +20,31 @@ export interface TractorModelRefs {
   brakeLights: THREE.MeshStandardMaterial;
   reverseLights: THREE.MeshStandardMaterial;
   exhaustTips: THREE.Vector3[];
+  paintMaterials: THREE.MeshStandardMaterial[];
+  lowerBuildupMaterials: THREE.MeshStandardMaterial[];
+  roofBuildupMaterials: THREE.MeshStandardMaterial[];
+  decalTextures: THREE.Texture[];
+}
+
+export interface LiquidVisualRefs {
+  uniforms: {
+    uSloshX: { value: number };
+    uSloshZ: { value: number };
+    uFillHeight: { value: number };
+    uVatDepth: { value: number };
+    uTime: { value: number };
+    uAgitation: { value: number };
+    uViscosity: { value: number };
+  };
+  gaugeFillMesh: THREE.Mesh;
+  gaugeMat: THREE.MeshStandardMaterial;
+  vatDepthM: number;
+  initialFillRatio: number;
+  splashColorHex: number;
+  vatHalfWidthM: number;
+  vatHalfLengthM: number;
+  vatFloorY: number;
+  tubCenterZ: number;
 }
 
 export interface TrailerModelRefs {
@@ -18,75 +52,20 @@ export interface TrailerModelRefs {
   wheels: THREE.Object3D[];
   brakeLights: THREE.MeshStandardMaterial;
   reverseLights: THREE.MeshStandardMaterial;
+  paintMaterials: THREE.MeshStandardMaterial[];
+  decalMaterials: THREE.MeshStandardMaterial[];
+  lowerBuildupMaterials: THREE.MeshStandardMaterial[];
+  roofBuildupMaterials: THREE.MeshStandardMaterial[];
+  decalTextures: THREE.Texture[];
+  liquidRefs?: LiquidVisualRefs;
   secondRoot?: THREE.Group;
   secondWheels?: THREE.Object3D[];
   secondBrakeLights?: THREE.MeshStandardMaterial;
   secondReverseLights?: THREE.MeshStandardMaterial;
+  secondPaintMaterials?: THREE.MeshStandardMaterial[];
+  secondDecalMaterials?: THREE.MeshStandardMaterial[];
+  secondDecalTextures?: THREE.Texture[];
 }
-
-export const TRACTOR_CATALOG: {
-  id: TractorId;
-  name: string;
-  subtitle: string;
-}[] = [
-  {
-    id: 'glb_hauler',
-    name: 'Pro Rig GLB',
-    subtitle: 'Custom 3D GLB Model · Detailed Cab & Chrome',
-  },
-  {
-    id: 'long_nose',
-    name: 'Titan Long-Nose',
-    subtitle: 'Copper Sleeper · Twin Chrome Stacks',
-  },
-  {
-    id: 'cabover',
-    name: 'EuroCab Aero',
-    subtitle: 'Cobalt Flat-Nose COE · Aero Fairing',
-  },
-  {
-    id: 'heavy_offroad',
-    name: 'Outback Heavy Hauler',
-    subtitle: 'Ochre Armored Rig · Bull-Bar & Snorkels',
-  },
-];
-
-export const TRAILER_CATALOG: {
-  id: TrailerId;
-  name: string;
-  subtitle: string;
-}[] = [
-  {
-    id: 'glb_trailer',
-    name: 'Pro Dry Van GLB',
-    subtitle: 'Custom 3D GLB Trailer · Full Trim & Lights',
-  },
-  {
-    id: 'glb_double',
-    name: 'Pro B-Double GLB',
-    subtitle: 'Custom 3D GLB Twin Articulated Trailers',
-  },
-  {
-    id: 'box_van',
-    name: 'Dry Van Cargo Box',
-    subtitle: 'Corrugated Aluminum · Fleet Livery',
-  },
-  {
-    id: 'flatbed',
-    name: 'Timber Flatbed + Crates',
-    subtitle: 'Oak Deck · Strapped Crates & Coils',
-  },
-  {
-    id: 'tanker',
-    name: 'Stainless Steel Tanker',
-    subtitle: 'Brushed Cylindrical Shell · Catwalk',
-  },
-  {
-    id: 'double_van',
-    name: 'B-Double Twin Articulated',
-    subtitle: 'Lead Semi + 5th-Wheel Bridge + Pup Box',
-  },
-];
 
 function normalizeExtrudeCabUVs(geo: THREE.BufferGeometry): void {
   geo.computeBoundingBox();
@@ -361,6 +340,7 @@ function addSharedTractorChassis(
   steerLeft: THREE.Group;
   steerRight: THREE.Group;
   wheelKit: WheelKit;
+  lowerBuildupMaterials: THREE.MeshStandardMaterial[];
 } {
   const wheelKit = createWheelKit(textures, darkRims);
 
@@ -618,16 +598,20 @@ function addSharedTractorChassis(
     steerLeft,
     steerRight,
     wheelKit,
+    lowerBuildupMaterials: [chassisMat, darkRubberMat, wheelKit.tireMat, wheelKit.drumMat, wheelKit.hubMat],
   };
 }
 
 export function createTractorModel(
   id: TractorId,
   textures: ProceduralTextures,
+  livery?: LiveryDef,
+  maxAnisotropy = 4,
 ): TractorModelRefs {
   const root = new THREE.Group();
   const wheels: THREE.Mesh[] = [];
   const darkRims = id === 'heavy_offroad';
+  const decalTextures: THREE.Texture[] = [];
 
   const {
     chassisMat,
@@ -636,7 +620,11 @@ export function createTractorModel(
     reverseLights,
     steerLeft,
     steerRight,
+    lowerBuildupMaterials,
   } = addSharedTractorChassis(root, textures, wheels, darkRims);
+
+  const liveryTex = livery ? createCabLiveryTexture(livery, maxAnisotropy) : null;
+  if (liveryTex) decalTextures.push(liveryTex);
 
   const glassMat = new THREE.MeshPhysicalMaterial({
     color: 0x0f172a,
@@ -660,17 +648,21 @@ export function createTractorModel(
   if (id === 'cabover') {
     // 2. EuroCab Aero (Flat-nose COE)
     const cabPaintMat = new THREE.MeshPhysicalMaterial({
-      map: textures.cabEuroAero,
-      roughness: 0.22,
-      metalness: 0.38,
+      map: liveryTex ?? textures.cabEuroAero,
+      roughness: livery?.roughness ?? 0.22,
+      metalness: livery?.metallic ?? 0.38,
       clearcoat: 0.92,
       clearcoatRoughness: 0.12,
     });
+    const skirtColor = livery
+      ? new THREE.Color(livery.baseColor).multiplyScalar(0.62)
+      : new THREE.Color(0x1e3a8a);
     const skirtMat = new THREE.MeshStandardMaterial({
-      color: 0x1e3a8a,
+      color: skirtColor,
       roughness: 0.45,
       metalness: 0.3,
     });
+    lowerBuildupMaterials.push(skirtMat);
 
     const profile = new THREE.Shape();
     profile.moveTo(2.45, 0.95);
@@ -878,21 +870,26 @@ export function createTractorModel(
         new THREE.Vector3(0.96, 3.35, 2.34),
         new THREE.Vector3(-0.96, 3.35, 2.34),
       ],
+      paintMaterials: [cabPaintMat],
+      lowerBuildupMaterials,
+      roofBuildupMaterials: [cabPaintMat],
+      decalTextures,
     };
   }
 
   if (id === 'heavy_offroad') {
     // 3. Outback Heavy Hauler (Armored Quarry / Mining Tractor)
     const cabPaintMat = new THREE.MeshStandardMaterial({
-      map: textures.cabHeavyOffroad,
-      roughness: 0.52,
-      metalness: 0.25,
+      map: liveryTex ?? textures.cabHeavyOffroad,
+      roughness: livery?.roughness ?? 0.52,
+      metalness: livery?.metallic ?? 0.25,
     });
     const steelMat = new THREE.MeshStandardMaterial({
       color: 0x27272a,
       roughness: 0.62,
       metalness: 0.72,
     });
+    lowerBuildupMaterials.push(steelMat);
 
     const profile = new THREE.Shape();
     profile.moveTo(1.9, 0.95);
@@ -1128,14 +1125,18 @@ export function createTractorModel(
         new THREE.Vector3(1.14, 3.72, 1.78),
         new THREE.Vector3(-1.14, 3.72, 1.78),
       ],
+      paintMaterials: [cabPaintMat],
+      lowerBuildupMaterials,
+      roofBuildupMaterials: [cabPaintMat],
+      decalTextures,
     };
   }
 
   // 1. Default: Titan Long-Nose
   const cabPaintMat = new THREE.MeshPhysicalMaterial({
-    map: textures.cabLongNose,
-    roughness: 0.24,
-    metalness: 0.35,
+    map: liveryTex ?? textures.cabLongNose,
+    roughness: livery?.roughness ?? 0.24,
+    metalness: livery?.metallic ?? 0.35,
     clearcoat: 0.9,
     clearcoatRoughness: 0.12,
   });
@@ -1356,6 +1357,10 @@ export function createTractorModel(
       new THREE.Vector3(1.16, 3.72, 1.48),
       new THREE.Vector3(-1.16, 3.72, 1.48),
     ],
+    paintMaterials: [cabPaintMat],
+    lowerBuildupMaterials,
+    roofBuildupMaterials: [cabPaintMat],
+    decalTextures,
   };
 }
 
@@ -1456,22 +1461,66 @@ function addCargoBoxDetailing(
   }
 }
 
+function addTrailerDecalPlanes(
+  target: THREE.Group,
+  length: number,
+  height: number,
+  centerY: number,
+  centerZ: number,
+  halfWidth: number,
+  livery: LiveryDef | undefined,
+  maxAnisotropy: number,
+  decalMaterials: THREE.MeshStandardMaterial[],
+  decalTextures: THREE.Texture[],
+): void {
+  if (!livery) return;
+  const tex = createTrailerDecalTexture(livery, maxAnisotropy);
+  decalTextures.push(tex);
+  const mat = new THREE.MeshStandardMaterial({
+    map: tex,
+    transparent: true,
+    alphaTest: 0.05,
+    roughness: livery.roughness,
+    metalness: livery.metallic,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+  decalMaterials.push(mat);
+
+  const geo = new THREE.PlaneGeometry(length * 0.92, height * 0.84);
+  for (const side of [-1, 1]) {
+    const plane = new THREE.Mesh(geo, mat);
+    plane.position.set(side * (halfWidth + 0.015), centerY, centerZ);
+    plane.rotation.y = side > 0 ? Math.PI / 2 : -Math.PI / 2;
+    target.add(plane);
+  }
+}
+
 export function createTrailerModel(
   id: TrailerId,
   textures: ProceduralTextures,
+  livery?: LiveryDef,
+  secondLivery?: LiveryDef,
+  maxAnisotropy = 4,
 ): TrailerModelRefs {
   const root = new THREE.Group();
   const wheels: THREE.Mesh[] = [];
   const wheelKit = createWheelKit(textures, false);
 
-  const kpZ = TRUCK_SPECS.trailerKingpinToAxle;
-  const totalLen =
-    TRUCK_SPECS.trailerFrontOverhang +
-    TRUCK_SPECS.trailerKingpinToAxle +
-    TRUCK_SPECS.trailerRearOverhang;
-  const boxCenterZ = kpZ + TRUCK_SPECS.trailerFrontOverhang - totalLen * 0.5;
-  const frontZ = kpZ + TRUCK_SPECS.trailerFrontOverhang;
-  const rearZ = frontZ - totalLen;
+  const spec = TRAILER_SPECS[id] ?? TRAILER_SPECS.box_van;
+  const kpZ = spec.axle.kingpinToAxleM;
+  const frontOverhang = spec.axle.frontOverhangM;
+  const rearOverhang = spec.axle.rearOverhangM;
+  const totalLen = frontOverhang + kpZ + rearOverhang;
+  const frontZ = kpZ + frontOverhang;
+  const rearZ = -rearOverhang;
+  const boxCenterZ = (frontZ + rearZ) * 0.5;
+
+  const paintMaterials: THREE.MeshStandardMaterial[] = [];
+  const decalMaterials: THREE.MeshStandardMaterial[] = [];
+  const roofBuildupMaterials: THREE.MeshStandardMaterial[] = [];
+  const decalTextures: THREE.Texture[] = [];
 
   const chassisMat = new THREE.MeshStandardMaterial({
     color: 0x1e242c,
@@ -1513,22 +1562,29 @@ export function createTrailerModel(
     roughness: 0.2,
   });
 
+  const lowerBuildupMaterials: THREE.MeshStandardMaterial[] = [
+    chassisMat,
+    darkRubberMat,
+    wheelKit.tireMat,
+    wheelKit.drumMat,
+    wheelKit.hubMat,
+  ];
+
   if (id === 'double_van') {
-    // 4. B-Double Twin Articulated: Lead Semi-Trailer + Exposed 5th-Wheel Bridge + Pup Semi-Trailer
+    // B-Double Twin Articulated: Lead Semi-Trailer + Exposed 5th-Wheel Bridge + Pup Semi-Trailer
     const l1 = DOUBLE_TRAILER_SPECS.trailer1KingpinToAxle;
     const f1 = DOUBLE_TRAILER_SPECS.trailer1FrontOverhang;
     const h2 = DOUBLE_TRAILER_SPECS.hitch2OffsetBehindAxle;
 
     const leadBoxFrontZ = l1 + f1; // +6.75m
-    const leadBoxRearZ = 0.45;     // leaves 1.80m swing clearance ahead of KP2 at -1.35m
+    const leadBoxRearZ = 0.45;
     const leadBoxLen = leadBoxFrontZ - leadBoxRearZ; // 6.30m
     const leadBoxCenterZ = (leadBoxFrontZ + leadBoxRearZ) * 0.5;
 
-    const frameRearZ = -h2 - 0.72; // -2.07m
+    const frameRearZ = -h2 - 0.72;
     const frameLen = leadBoxFrontZ - 0.35 - frameRearZ;
     const frameCenterZ = (leadBoxFrontZ - 0.35 + frameRearZ) * 0.5;
 
-    // Twin chassis I-beams + crossmembers
     const railGeo = new THREE.BoxGeometry(0.18, 0.22, frameLen);
     for (const side of [-1, 1]) {
       const rail = new THREE.Mesh(railGeo, chassisMat);
@@ -1545,7 +1601,6 @@ export function createTrailerModel(
       root.add(cross);
     }
 
-    // Lead Kingpin & Apron
     const apron1 = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.08, 1.5), steelMat);
     apron1.position.set(0, 1.21, l1);
     root.add(apron1);
@@ -1554,7 +1609,6 @@ export function createTrailerModel(
     pin1.position.set(0, 1.07, l1);
     root.add(pin1);
 
-    // Lead landing gear + cross-brace + crank handle
     const brace1 = new THREE.Mesh(
       new THREE.BoxGeometry(1.76, 0.07, 0.07),
       chassisMat,
@@ -1582,7 +1636,6 @@ export function createTrailerModel(
       root.add(rl);
     }
 
-    // Lead Tandem Dual-Tire Axles
     for (const zOff of [-0.68, 0.68]) {
       const axleTube = new THREE.Mesh(
         new THREE.CylinderGeometry(0.08, 0.08, 1.9, 10),
@@ -1599,7 +1652,6 @@ export function createTrailerModel(
       }
     }
 
-    // B-Train Rear 5th-Wheel Bridge Deck & 2nd Turntable Saddle at z = -h2 (-1.35m)
     const bridgeDeck = new THREE.Mesh(
       new THREE.BoxGeometry(2.18, 0.08, 2.55),
       steelMat,
@@ -1630,11 +1682,11 @@ export function createTrailerModel(
     bridgeBumper.position.set(0, 0.72, frameRearZ - 0.04);
     root.add(bridgeBumper);
 
-    // Lead Cargo Box + Detailing
     const sideMat = new THREE.MeshStandardMaterial({
       map: textures.trailerSide,
-      roughness: 0.42,
-      metalness: 0.25,
+      color: livery ? 0xf8fafc : 0xffffff,
+      roughness: livery?.roughness ?? 0.42,
+      metalness: livery?.metallic ?? 0.25,
     });
     const roofMat = new THREE.MeshStandardMaterial({
       color: 0xe2e8f0,
@@ -1646,6 +1698,8 @@ export function createTrailerModel(
       roughness: 0.48,
       metalness: 0.25,
     });
+    paintMaterials.push(sideMat);
+    roofBuildupMaterials.push(roofMat);
 
     const leadBox = new THREE.Mesh(
       new THREE.BoxGeometry(2.54, 2.68, leadBoxLen),
@@ -1655,6 +1709,19 @@ export function createTrailerModel(
     leadBox.castShadow = true;
     leadBox.receiveShadow = true;
     root.add(leadBox);
+
+    addTrailerDecalPlanes(
+      root,
+      leadBoxLen,
+      2.68,
+      2.58,
+      leadBoxCenterZ,
+      1.27,
+      livery,
+      maxAnisotropy,
+      decalMaterials,
+      decalTextures,
+    );
 
     addCargoBoxDetailing(
       root,
@@ -1679,6 +1746,10 @@ export function createTrailerModel(
     // Rear Pup Semi-Trailer (secondRoot)
     const secondRoot = new THREE.Group();
     const secondWheels: THREE.Mesh[] = [];
+    const secondPaintMaterials: THREE.MeshStandardMaterial[] = [];
+    const secondDecalMaterials: THREE.MeshStandardMaterial[] = [];
+    const secondDecalTextures: THREE.Texture[] = [];
+
     const secondBrakeLights = new THREE.MeshStandardMaterial({
       color: 0x7f1d1d,
       emissive: 0xef4444,
@@ -1695,7 +1766,7 @@ export function createTrailerModel(
     const l2 = DOUBLE_TRAILER_SPECS.trailer2KingpinToAxle;
     const f2 = DOUBLE_TRAILER_SPECS.trailer2FrontOverhang;
     const r2 = DOUBLE_TRAILER_SPECS.trailer2RearOverhang;
-    const pupLen = f2 + l2 + r2; // 7.80m
+    const pupLen = f2 + l2 + r2;
     const pupFrontZ = l2 + f2;
     const pupCenterZ = pupFrontZ - pupLen * 0.5;
     const pupRearZ = -r2;
@@ -1773,14 +1844,35 @@ export function createTrailerModel(
       }
     }
 
+    const pupSideMat = new THREE.MeshStandardMaterial({
+      map: textures.trailerSide,
+      color: secondLivery || livery ? 0xf8fafc : 0xffffff,
+      roughness: (secondLivery ?? livery)?.roughness ?? 0.42,
+      metalness: (secondLivery ?? livery)?.metallic ?? 0.25,
+    });
+    secondPaintMaterials.push(pupSideMat);
+
     const pupBox = new THREE.Mesh(
       new THREE.BoxGeometry(2.54, 2.7, pupLen),
-      [sideMat, sideMat, roofMat, chassisMat, roofMat, rearMat],
+      [pupSideMat, pupSideMat, roofMat, chassisMat, roofMat, rearMat],
     );
     pupBox.position.set(0, 2.59, pupCenterZ);
     pupBox.castShadow = true;
     pupBox.receiveShadow = true;
     secondRoot.add(pupBox);
+
+    addTrailerDecalPlanes(
+      secondRoot,
+      pupLen,
+      2.7,
+      2.59,
+      pupCenterZ,
+      1.27,
+      secondLivery ?? livery,
+      maxAnisotropy,
+      secondDecalMaterials,
+      secondDecalTextures,
+    );
 
     addCargoBoxDetailing(
       secondRoot,
@@ -1807,30 +1899,40 @@ export function createTrailerModel(
       wheels,
       brakeLights,
       reverseLights,
+      paintMaterials,
+      decalMaterials,
+      lowerBuildupMaterials,
+      roofBuildupMaterials,
+      decalTextures,
       secondRoot,
       secondWheels,
       secondBrakeLights,
       secondReverseLights,
+      secondPaintMaterials,
+      secondDecalMaterials,
+      secondDecalTextures,
     };
   }
 
-  // Shared underframe, I-beam crossmembers, kingpin & apron plate, landing gear, tandem axles, ICC bumper & lights
-  for (const side of [-1, 1]) {
-    const rail = new THREE.Mesh(
-      new THREE.BoxGeometry(0.18, 0.24, totalLen - 0.6),
-      chassisMat,
-    );
-    rail.position.set(side * 0.54, 1.1, boxCenterZ);
-    root.add(rail);
-  }
+  // Shared underframe (flat rails skipped for drop-deck lowboy)
+  if (id !== 'lowboy') {
+    for (const side of [-1, 1]) {
+      const rail = new THREE.Mesh(
+        new THREE.BoxGeometry(0.18, 0.24, totalLen - 0.6),
+        chassisMat,
+      );
+      rail.position.set(side * 0.54, 1.1, boxCenterZ);
+      root.add(rail);
+    }
 
-  for (let cz = rearZ + 0.6; cz < frontZ - 0.6; cz += 1.25) {
-    const cross = new THREE.Mesh(
-      new THREE.BoxGeometry(2.18, 0.12, 0.1),
-      chassisMat,
-    );
-    cross.position.set(0, 1.18, cz);
-    root.add(cross);
+    for (let cz = rearZ + 0.6; cz < frontZ - 0.6; cz += 1.25) {
+      const cross = new THREE.Mesh(
+        new THREE.BoxGeometry(2.18, 0.12, 0.1),
+        chassisMat,
+      );
+      cross.position.set(0, 1.18, cz);
+      root.add(cross);
+    }
   }
 
   const apronPlate = new THREE.Mesh(
@@ -1889,7 +1991,7 @@ export function createTrailerModel(
       new THREE.BoxGeometry(0.56, 0.54, 0.05),
       darkRubberMat,
     );
-    flap.position.set(side * 0.98, 0.58, -1.52);
+    flap.position.set(side * 0.98, 0.58, rearZ + 0.53);
     root.add(flap);
 
     const turn = new THREE.Mesh(
@@ -1922,7 +2024,6 @@ export function createTrailerModel(
   iccBumper.castShadow = true;
   root.add(iccBumper);
 
-  // DOT Conspicuity Reflective Tape blocks along ICC Bumper
   const whiteMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.3 });
   for (let i = 0; i < 8; i++) {
     const seg = new THREE.Mesh(
@@ -1950,7 +2051,6 @@ export function createTrailerModel(
   }
 
   if (id === 'flatbed') {
-    // 2. Timber-Deck Flatbed + Stake Pockets, Ratchet Winches, Strapped Crates & Hollow-Arbor Steel Coil
     const woodMat = new THREE.MeshStandardMaterial({
       map: textures.trailerFlatbedWood,
       roughness: 0.82,
@@ -1962,7 +2062,7 @@ export function createTrailerModel(
       metalness: 0.05,
     });
     const strapMat = new THREE.MeshStandardMaterial({
-      color: 0xf59e0b,
+      color: livery ? livery.accentColor : 0xf59e0b,
       roughness: 0.5,
     });
     const coilMat = new THREE.MeshStandardMaterial({
@@ -1970,6 +2070,13 @@ export function createTrailerModel(
       roughness: 0.28,
       metalness: 0.85,
     });
+    const trimPaintMat = new THREE.MeshStandardMaterial({
+      color: livery ? livery.baseColor : 0x94a3b8,
+      roughness: livery?.roughness ?? 0.36,
+      metalness: livery?.metallic ?? 0.72,
+    });
+    paintMaterials.push(trimPaintMat);
+    roofBuildupMaterials.push(woodMat);
 
     const deck = new THREE.Mesh(
       new THREE.BoxGeometry(2.52, 0.22, totalLen),
@@ -1980,10 +2087,9 @@ export function createTrailerModel(
     deck.receiveShadow = true;
     root.add(deck);
 
-    // Side steel rub rails + Stake Pockets + Under-rail Ratchet Winches + Marker Lamps
     const rubGeo = new THREE.BoxGeometry(0.08, 0.22, totalLen);
     for (const side of [-1, 1]) {
-      const rail = new THREE.Mesh(rubGeo, steelMat);
+      const rail = new THREE.Mesh(rubGeo, trimPaintMat);
       rail.position.set(side * 1.26, 1.32, boxCenterZ);
       root.add(rail);
 
@@ -2016,11 +2122,10 @@ export function createTrailerModel(
       }
     }
 
-    // Front Steel Headache Bulkhead with Vertical Ribs & Top Beacons
     const bulkheadZ = frontZ - 0.12;
     const bulkhead = new THREE.Mesh(
       new THREE.BoxGeometry(2.48, 1.5, 0.14),
-      steelMat,
+      trimPaintMat,
     );
     bulkhead.position.set(0, 2.18, bulkheadZ);
     bulkhead.castShadow = true;
@@ -2044,7 +2149,6 @@ export function createTrailerModel(
       root.add(beacon);
     }
 
-    // Strapped Cargo Crates on Wooden Dunnage Skids (front & rear sections)
     for (const zPos of [boxCenterZ + 3.2, boxCenterZ - 3.3]) {
       for (const dz of [-0.85, 0.85]) {
         const skid = new THREE.Mesh(
@@ -2071,7 +2175,6 @@ export function createTrailerModel(
       }
     }
 
-    // Hollow-Core Banded Steel Coil on Timber Cradle Chocks
     for (const cz of [-0.45, 0.45]) {
       const chock = new THREE.Mesh(
         new THREE.BoxGeometry(1.48, 0.16, 0.22),
@@ -2102,13 +2205,23 @@ export function createTrailerModel(
     coil.castShadow = true;
     root.add(coil);
 
-    return { root, wheels, brakeLights, reverseLights };
+    return {
+      root,
+      wheels,
+      brakeLights,
+      reverseLights,
+      paintMaterials,
+      decalMaterials,
+      lowerBuildupMaterials,
+      roofBuildupMaterials,
+      decalTextures,
+    };
   }
 
   if (id === 'tanker') {
-    // 3. Stainless Steel Cylindrical Tanker + Belly Rings + Safety Handrails + Rear Ladder + Manifold
     const tankMat = new THREE.MeshPhysicalMaterial({
       map: textures.trailerTanker,
+      color: livery ? new THREE.Color(0xffffff).lerp(new THREE.Color(livery.baseColor), 0.22) : 0xffffff,
       roughness: 0.16,
       metalness: 0.9,
       clearcoat: 0.55,
@@ -2118,6 +2231,8 @@ export function createTrailerModel(
       roughness: 0.65,
       metalness: 0.6,
     });
+    paintMaterials.push(tankMat);
+    roofBuildupMaterials.push(tankMat);
 
     const tankLen = totalLen - 1.1;
     const cylGeo = new THREE.CylinderGeometry(1.16, 1.16, tankLen, 32);
@@ -2128,7 +2243,6 @@ export function createTrailerModel(
     tankMesh.receiveShadow = true;
     root.add(tankMesh);
 
-    // 7 Stainless Stiffening Belly Rings around barrel
     const ringGeo = new THREE.TorusGeometry(1.18, 0.038, 10, 32);
     for (let i = -3; i <= 3; i++) {
       const ring = new THREE.Mesh(ringGeo, steelMat);
@@ -2145,7 +2259,6 @@ export function createTrailerModel(
       root.add(cap);
     }
 
-    // Saddle cradles + Side Hose Storage Tubes + Marker Lamps
     for (const zOff of [-3.6, 0, 3.6]) {
       const saddle = new THREE.Mesh(
         new THREE.BoxGeometry(1.84, 0.55, 0.28),
@@ -2170,7 +2283,6 @@ export function createTrailerModel(
       root.add(mLamp);
     }
 
-    // Top Catwalk + Safety Handrails + 3 Manway Domes
     const catwalkLen = tankLen - 0.8;
     const catwalk = new THREE.Mesh(
       new THREE.BoxGeometry(0.68, 0.08, catwalkLen),
@@ -2209,7 +2321,6 @@ export function createTrailerModel(
       root.add(cap);
     }
 
-    // Rear Vertical Access Ladder + Discharge Valve Manifold
     const ladderZ = rearZ + 0.12;
     for (const lx of [-0.22, 0.22]) {
       const rail = new THREE.Mesh(
@@ -2236,14 +2347,880 @@ export function createTrailerModel(
     valveBox.position.set(0, 0.94, rearZ + 0.35);
     root.add(valveBox);
 
-    return { root, wheels, brakeLights, reverseLights };
+    return {
+      root,
+      wheels,
+      brakeLights,
+      reverseLights,
+      paintMaterials,
+      decalMaterials,
+      lowerBuildupMaterials,
+      roofBuildupMaterials,
+      decalTextures,
+    };
   }
 
-  // 1. Default: Dry Van Cargo Box
+  if (id === 'reefer') {
+    // Thermo Reefer Van: Insulated Smooth Shell + Nose Refrigeration Unit + Belly Fuel Tank
+    const reeferWallMat = new THREE.MeshPhysicalMaterial({
+      color: 0xf4f7fb,
+      roughness: 0.32,
+      metalness: 0.12,
+      clearcoat: 0.42,
+    });
+    const reeferRoofMat = new THREE.MeshStandardMaterial({
+      color: 0xeaf0f6,
+      roughness: 0.45,
+      metalness: 0.15,
+    });
+    const rearMat = new THREE.MeshStandardMaterial({
+      map: textures.trailerRear,
+      roughness: 0.46,
+      metalness: 0.2,
+    });
+    const statusGreenMat = new THREE.MeshStandardMaterial({
+      color: 0x10b981,
+      emissive: 0x10b981,
+      emissiveIntensity: 1.5,
+      roughness: 0.2,
+    });
+    paintMaterials.push(reeferWallMat);
+    roofBuildupMaterials.push(reeferRoofMat);
+
+    const cargoBox = new THREE.Mesh(
+      new THREE.BoxGeometry(2.54, 2.72, totalLen),
+      [reeferWallMat, reeferWallMat, reeferRoofMat, chassisMat, reeferRoofMat, rearMat],
+    );
+    cargoBox.position.set(0, 2.58, boxCenterZ);
+    cargoBox.castShadow = true;
+    cargoBox.receiveShadow = true;
+    root.add(cargoBox);
+
+    addTrailerDecalPlanes(
+      root,
+      totalLen,
+      2.72,
+      2.58,
+      boxCenterZ,
+      1.27,
+      livery,
+      maxAnisotropy,
+      decalMaterials,
+      decalTextures,
+    );
+
+    addCargoBoxDetailing(
+      root,
+      totalLen,
+      boxCenterZ,
+      rearZ,
+      frontZ,
+      steelMat,
+      chassisMat,
+      amberMat,
+      redMarkerMat,
+    );
+
+    // Nose Refrigeration Unit (condenser housing, fan shroud, louver slats, green LED)
+    const unitZ = frontZ + 0.23;
+    const reeferHousing = new THREE.Mesh(
+      new THREE.BoxGeometry(1.86, 1.48, 0.46),
+      reeferWallMat,
+    );
+    reeferHousing.position.set(0, 2.86, unitZ);
+    reeferHousing.castShadow = true;
+    root.add(reeferHousing);
+
+    const fanGrille = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.42, 0.42, 0.08, 16),
+      chassisMat,
+    );
+    fanGrille.rotation.x = Math.PI / 2;
+    fanGrille.position.set(0, 2.94, unitZ + 0.22);
+    root.add(fanGrille);
+
+    const grilleFrame = new THREE.Mesh(
+      new THREE.BoxGeometry(1.42, 0.44, 0.06),
+      chassisMat,
+    );
+    grilleFrame.position.set(0, 2.34, unitZ + 0.22);
+    root.add(grilleFrame);
+
+    const statusLamp = new THREE.Mesh(
+      new THREE.BoxGeometry(0.08, 0.08, 0.06),
+      statusGreenMat,
+    );
+    statusLamp.position.set(0.84, 3.44, unitZ + 0.21);
+    root.add(statusLamp);
+
+    // Under-chassis aluminum reefer diesel tank + aerodynamic side skirts
+    const reeferTank = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.24, 0.24, 1.35, 14),
+      steelMat,
+    );
+    reeferTank.rotation.x = Math.PI / 2;
+    reeferTank.position.set(-0.78, 0.84, boxCenterZ + 1.8);
+    root.add(reeferTank);
+
+    const skirtGeo = new THREE.BoxGeometry(0.06, 0.44, 5.2);
+    for (const side of [-1, 1]) {
+      const skirt = new THREE.Mesh(skirtGeo, reeferRoofMat);
+      skirt.position.set(side * 1.22, 0.84, boxCenterZ - 0.15);
+      skirt.castShadow = true;
+      root.add(skirt);
+    }
+
+    return {
+      root,
+      wheels,
+      brakeLights,
+      reverseLights,
+      paintMaterials,
+      decalMaterials,
+      lowerBuildupMaterials,
+      roofBuildupMaterials,
+      decalTextures,
+    };
+  }
+
+  if (id === 'curtainside') {
+    // Tautliner Curtainsider: Tensioned Side Curtains + Straps & Buckles + Rigid Headboard/Doors
+    const curtainColor = livery ? livery.baseColor : 0x1d4ed8;
+    const curtainMat = new THREE.MeshStandardMaterial({
+      color: curtainColor,
+      roughness: 0.62,
+      metalness: 0.08,
+    });
+    const roofMat = new THREE.MeshStandardMaterial({
+      color: 0xe2e8f0,
+      roughness: 0.55,
+      metalness: 0.2,
+    });
+    const rearMat = new THREE.MeshStandardMaterial({
+      map: textures.trailerRear,
+      roughness: 0.48,
+      metalness: 0.25,
+    });
+    const strapMat = new THREE.MeshStandardMaterial({
+      color: 0x0f172a,
+      roughness: 0.65,
+      metalness: 0.2,
+    });
+    paintMaterials.push(curtainMat);
+    roofBuildupMaterials.push(roofMat);
+
+    const bodyBox = new THREE.Mesh(
+      new THREE.BoxGeometry(2.5, 2.66, totalLen - 0.16),
+      [curtainMat, curtainMat, roofMat, chassisMat, steelMat, rearMat],
+    );
+    bodyBox.position.set(0, 2.58, boxCenterZ);
+    bodyBox.castShadow = true;
+    bodyBox.receiveShadow = true;
+    root.add(bodyBox);
+
+    addTrailerDecalPlanes(
+      root,
+      totalLen - 0.16,
+      2.66,
+      2.58,
+      boxCenterZ,
+      1.255,
+      livery,
+      maxAnisotropy,
+      decalMaterials,
+      decalTextures,
+    );
+
+    // Rigid steel front bulkhead headboard
+    const headboard = new THREE.Mesh(
+      new THREE.BoxGeometry(2.54, 2.74, 0.16),
+      steelMat,
+    );
+    headboard.position.set(0, 2.59, frontZ - 0.08);
+    headboard.castShadow = true;
+    root.add(headboard);
+
+    addCargoBoxDetailing(
+      root,
+      totalLen,
+      boxCenterZ,
+      rearZ,
+      frontZ,
+      steelMat,
+      chassisMat,
+      amberMat,
+      redMarkerMat,
+    );
+
+    // Vertical curtain tension straps & stainless ratchet buckles + side underrun rails
+    for (const side of [-1, 1]) {
+      for (let sz = rearZ + 0.85; sz <= frontZ - 0.85; sz += 1.25) {
+        const strap = new THREE.Mesh(
+          new THREE.BoxGeometry(0.03, 2.48, 0.06),
+          strapMat,
+        );
+        strap.position.set(side * 1.26, 2.56, sz);
+        root.add(strap);
+
+        const buckle = new THREE.Mesh(
+          new THREE.BoxGeometry(0.05, 0.14, 0.09),
+          steelMat,
+        );
+        buckle.position.set(side * 1.265, 1.38, sz);
+        root.add(buckle);
+      }
+
+      // Lateral aluminum cyclist underrun guard bars ahead of tandem
+      for (const barY of [0.62, 0.86]) {
+        const bar = new THREE.Mesh(
+          new THREE.BoxGeometry(0.06, 0.08, 4.8),
+          steelMat,
+        );
+        bar.position.set(side * 1.18, barY, kpZ - 3.6);
+        root.add(bar);
+      }
+    }
+
+    return {
+      root,
+      wheels,
+      brakeLights,
+      reverseLights,
+      paintMaterials,
+      decalMaterials,
+      lowerBuildupMaterials,
+      roofBuildupMaterials,
+      decalTextures,
+    };
+  }
+
+  if (id === 'lowboy') {
+    // Lowboy Heavy Drop-Deck: High Gooseneck + Dropped Equipment Well + Rear Ramps + Tracked Machinery
+    const framePaintMat = new THREE.MeshStandardMaterial({
+      color: livery ? livery.baseColor : 0xb45309,
+      roughness: livery?.roughness ?? 0.45,
+      metalness: livery?.metallic ?? 0.4,
+    });
+    const woodMat = new THREE.MeshStandardMaterial({
+      map: textures.trailerFlatbedWood,
+      roughness: 0.84,
+      metalness: 0.04,
+    });
+    const machMat = new THREE.MeshStandardMaterial({
+      color: 0xeab308,
+      roughness: 0.42,
+      metalness: 0.35,
+    });
+    paintMaterials.push(framePaintMat);
+    roofBuildupMaterials.push(woodMat, framePaintMat);
+
+    // 1. Upper Gooseneck Deck
+    const neckStartZ = frontZ;
+    const neckEndZ = kpZ - 1.45;
+    const neckLen = neckStartZ - neckEndZ;
+    const neckCenterZ = (neckStartZ + neckEndZ) * 0.5;
+    const neckDeck = new THREE.Mesh(
+      new THREE.BoxGeometry(2.5, 0.2, neckLen),
+      framePaintMat,
+    );
+    neckDeck.position.set(0, 1.28, neckCenterZ);
+    neckDeck.castShadow = true;
+    neckDeck.receiveShadow = true;
+    root.add(neckDeck);
+
+    // 2. Angled Gooseneck Transition Web Beams
+    for (const side of [-1, 1]) {
+      const slopeBeam = new THREE.Mesh(
+        new THREE.BoxGeometry(0.24, 0.28, 1.45),
+        framePaintMat,
+      );
+      slopeBeam.position.set(side * 0.56, 0.94, neckEndZ - 0.45);
+      slopeBeam.rotation.x = 0.52;
+      root.add(slopeBeam);
+    }
+
+    // 3. Dropped Lower Machinery Well (y = 0.58m!)
+    const wellStartZ = neckEndZ - 0.9;
+    const wellEndZ = 1.55;
+    const wellLen = wellStartZ - wellEndZ;
+    const wellCenterZ = (wellStartZ + wellEndZ) * 0.5;
+
+    const wellDeck = new THREE.Mesh(
+      new THREE.BoxGeometry(2.48, 0.16, wellLen),
+      woodMat,
+    );
+    wellDeck.position.set(0, 0.56, wellCenterZ);
+    wellDeck.castShadow = true;
+    wellDeck.receiveShadow = true;
+    root.add(wellDeck);
+
+    for (const side of [-1, 1]) {
+      const wellRail = new THREE.Mesh(
+        new THREE.BoxGeometry(0.14, 0.26, wellLen),
+        framePaintMat,
+      );
+      wellRail.position.set(side * 1.26, 0.58, wellCenterZ);
+      wellRail.castShadow = true;
+      root.add(wellRail);
+
+      // Wide-load red/white warning markers on corners
+      for (const flagZ of [frontZ - 0.15, rearZ + 0.15]) {
+        const flag = new THREE.Mesh(
+          new THREE.BoxGeometry(0.18, 0.24, 0.04),
+          redMarkerMat,
+        );
+        flag.position.set(side * 1.32, 1.46, flagZ);
+        root.add(flag);
+      }
+    }
+
+    // 4. Rear Axle Bogie Deck + Folded Loading Ramps
+    const rearDeckStartZ = 1.55;
+    const rearDeckLen = rearDeckStartZ - rearZ;
+    const rearDeckCenterZ = (rearDeckStartZ + rearZ) * 0.5;
+    const rearDeck = new THREE.Mesh(
+      new THREE.BoxGeometry(2.5, 0.18, rearDeckLen),
+      framePaintMat,
+    );
+    rearDeck.position.set(0, 1.12, rearDeckCenterZ);
+    rearDeck.castShadow = true;
+    root.add(rearDeck);
+
+    for (const side of [-1, 1]) {
+      const ramp = new THREE.Mesh(
+        new THREE.BoxGeometry(0.76, 1.35, 0.14),
+        framePaintMat,
+      );
+      ramp.position.set(side * 0.72, 1.72, rearZ + 0.14);
+      ramp.rotation.x = -0.18;
+      ramp.castShadow = true;
+      root.add(ramp);
+    }
+
+    // 5. Tracked Heavy Industrial Excavator / Generator Cargo in the Low Well
+    for (const side of [-1, 1]) {
+      const track = new THREE.Mesh(
+        new THREE.BoxGeometry(0.48, 0.46, 3.6),
+        chassisMat,
+      );
+      track.position.set(side * 0.86, 0.87, wellCenterZ);
+      track.castShadow = true;
+      root.add(track);
+    }
+    const upperHouse = new THREE.Mesh(
+      new THREE.BoxGeometry(2.05, 1.12, 2.65),
+      machMat,
+    );
+    upperHouse.position.set(0, 1.58, wellCenterZ - 0.15);
+    upperHouse.castShadow = true;
+    root.add(upperHouse);
+
+    const opCab = new THREE.Mesh(
+      new THREE.BoxGeometry(0.92, 1.05, 1.15),
+      chassisMat,
+    );
+    opCab.position.set(-0.46, 2.48, wellCenterZ + 0.2);
+    root.add(opCab);
+
+    const boomArm = new THREE.Mesh(
+      new THREE.BoxGeometry(0.32, 0.36, 2.4),
+      machMat,
+    );
+    boomArm.position.set(0.35, 2.1, wellCenterZ + 1.1);
+    boomArm.rotation.x = 0.24;
+    boomArm.castShadow = true;
+    root.add(boomArm);
+
+    const beacon = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.09, 0.09, 0.14, 10),
+      amberMat,
+    );
+    beacon.position.set(0, 1.28, rearZ + 0.25);
+    root.add(beacon);
+
+    return {
+      root,
+      wheels,
+      brakeLights,
+      reverseLights,
+      paintMaterials,
+      decalMaterials,
+      lowerBuildupMaterials,
+      roofBuildupMaterials,
+      decalTextures,
+    };
+  }
+
+  if (id === 'dump') {
+    // Quarry End-Dump: Ribbed Steel Quarry Tub + Front 3-Stage Hydraulic Hoist + Aggregate Load
+    const tubColor = livery ? livery.baseColor : 0x475569;
+    const tubMat = new THREE.MeshStandardMaterial({
+      color: tubColor,
+      roughness: livery?.roughness ?? 0.48,
+      metalness: livery?.metallic ?? 0.52,
+    });
+    const gravelMat = new THREE.MeshStandardMaterial({
+      map: textures.boulderRock,
+      color: 0x8c847a,
+      roughness: 0.94,
+      metalness: 0.02,
+      flatShading: true,
+    });
+    const chromeMat = new THREE.MeshStandardMaterial({
+      color: 0xe2e8f0,
+      roughness: 0.12,
+      metalness: 0.95,
+    });
+    paintMaterials.push(tubMat);
+    roofBuildupMaterials.push(tubMat, gravelMat);
+
+    const tubLen = totalLen - 0.65;
+    const tubCenterZ = boxCenterZ - 0.2;
+    const tubFrontZ = tubCenterZ + tubLen * 0.5;
+    const tubRearZ = tubCenterZ - tubLen * 0.5;
+
+    // Tub Floor + Left/Right Steel Side Walls + Top Chime Rails
+    const floor = new THREE.Mesh(
+      new THREE.BoxGeometry(2.44, 0.18, tubLen),
+      tubMat,
+    );
+    floor.position.set(0, 1.32, tubCenterZ);
+    floor.castShadow = true;
+    floor.receiveShadow = true;
+    root.add(floor);
+
+    for (const side of [-1, 1]) {
+      const wall = new THREE.Mesh(
+        new THREE.BoxGeometry(0.14, 1.62, tubLen),
+        tubMat,
+      );
+      wall.position.set(side * 1.18, 2.18, tubCenterZ);
+      wall.castShadow = true;
+      wall.receiveShadow = true;
+      root.add(wall);
+
+      const topRail = new THREE.Mesh(
+        new THREE.BoxGeometry(0.2, 0.14, tubLen + 0.06),
+        chassisMat,
+      );
+      topRail.position.set(side * 1.18, 3.04, tubCenterZ);
+      root.add(topRail);
+
+      // Exterior vertical stiffener ribs
+      for (let rz = tubRearZ + 0.7; rz <= tubFrontZ - 0.7; rz += 1.15) {
+        const rib = new THREE.Mesh(
+          new THREE.BoxGeometry(0.08, 1.56, 0.14),
+          tubMat,
+        );
+        rib.position.set(side * 1.27, 2.16, rz);
+        root.add(rib);
+      }
+    }
+
+    // Sloped Front Bulkhead + Telescoping 3-Stage Hydraulic Hoist Cylinder
+    const frontWall = new THREE.Mesh(
+      new THREE.BoxGeometry(2.44, 1.68, 0.16),
+      tubMat,
+    );
+    frontWall.position.set(0, 2.2, tubFrontZ);
+    frontWall.castShadow = true;
+    root.add(frontWall);
+
+    const hoistShield = new THREE.Mesh(
+      new THREE.BoxGeometry(0.56, 0.14, 0.52),
+      tubMat,
+    );
+    hoistShield.position.set(0, 3.08, tubFrontZ + 0.14);
+    root.add(hoistShield);
+
+    const hoistBase = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.17, 0.19, 1.4, 12),
+      chassisMat,
+    );
+    hoistBase.position.set(0, 1.82, tubFrontZ + 0.24);
+    root.add(hoistBase);
+
+    const hoistRod = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.11, 0.11, 0.85, 12),
+      chromeMat,
+    );
+    hoistRod.position.set(0, 2.66, tubFrontZ + 0.24);
+    root.add(hoistRod);
+
+    // Rear Heavy Tailgate + Hinge Pins & Latches
+    const tailgate = new THREE.Mesh(
+      new THREE.BoxGeometry(2.34, 1.64, 0.14),
+      tubMat,
+    );
+    tailgate.position.set(0, 2.18, tubRearZ + 0.08);
+    tailgate.rotation.x = 0.08;
+    tailgate.castShadow = true;
+    root.add(tailgate);
+
+    for (const side of [-1, 1]) {
+      const latch = new THREE.Mesh(
+        new THREE.BoxGeometry(0.12, 0.36, 0.16),
+        steelMat,
+      );
+      latch.position.set(side * 1.1, 1.46, tubRearZ + 0.02);
+      root.add(latch);
+    }
+
+    // Mounded Aggregate Rock/Gravel Load inside the tub
+    const moundGeo = new THREE.DodecahedronGeometry(1.0, 2);
+    moundGeo.scale(1.06, 0.42, tubLen * 0.45);
+    const gravel = new THREE.Mesh(moundGeo, gravelMat);
+    gravel.position.set(0, 2.75, tubCenterZ);
+    gravel.castShadow = true;
+    gravel.receiveShadow = true;
+    root.add(gravel);
+
+    addTrailerDecalPlanes(
+      root,
+      tubLen * 0.85,
+      1.45,
+      2.18,
+      tubCenterZ,
+      1.26,
+      livery,
+      maxAnisotropy,
+      decalMaterials,
+      decalTextures,
+    );
+
+    return {
+      root,
+      wheels,
+      brakeLights,
+      reverseLights,
+      paintMaterials,
+      decalMaterials,
+      lowerBuildupMaterials,
+      roofBuildupMaterials,
+      decalTextures,
+    };
+  }
+
+  if (spec.liquid) {
+    // Open-Top Liquid Vat Trailer: Reinforced Industrial Tub, Baffle Ties, Sight-Glass Gauge & Shader Wave Surface
+    const liq = spec.liquid;
+    const defaultTubColor =
+      id === 'open_water'
+        ? 0x1e3a5f
+        : id === 'open_slurry'
+          ? 0x475569
+          : 0x292524;
+    const tubColor = livery ? livery.baseColor : defaultTubColor;
+    const tubMat = new THREE.MeshStandardMaterial({
+      color: tubColor,
+      roughness: livery?.roughness ?? 0.44,
+      metalness: livery?.metallic ?? 0.56,
+    });
+    const innerLinerMat = new THREE.MeshStandardMaterial({
+      color: 0x334155,
+      roughness: 0.52,
+      metalness: 0.45,
+    });
+    const hazardMat = new THREE.MeshStandardMaterial({
+      color: id === 'open_water' ? 0x0284c7 : id === 'open_slurry' ? 0xd97706 : 0xea580c,
+      roughness: 0.35,
+      metalness: 0.2,
+    });
+    paintMaterials.push(tubMat);
+    roofBuildupMaterials.push(tubMat);
+
+    const innerW = liq.vatHalfWidthM * 2;
+    const innerL = liq.vatHalfLengthM * 2;
+    const wallThick = 0.12;
+    const floorTopY = 1.42;
+    const wallH = liq.vatDepthM + 0.04;
+    const wallCenterY = floorTopY + wallH * 0.5;
+    const tubCenterZ = boxCenterZ - 0.15;
+    const tubFrontZ = tubCenterZ + innerL * 0.5 + wallThick * 0.5;
+    const tubRearZ = tubCenterZ - innerL * 0.5 - wallThick * 0.5;
+
+    // Tub Steel Floor
+    const floor = new THREE.Mesh(
+      new THREE.BoxGeometry(innerW + wallThick * 2, 0.18, innerL + wallThick * 2),
+      tubMat,
+    );
+    floor.position.set(0, floorTopY - 0.09, tubCenterZ);
+    floor.castShadow = true;
+    floor.receiveShadow = true;
+    root.add(floor);
+
+    // Sidewalls, Top Chime Rails & Exterior Structural Ribs
+    for (const side of [-1, 1]) {
+      const wall = new THREE.Mesh(
+        new THREE.BoxGeometry(wallThick, wallH, innerL + wallThick * 2),
+        tubMat,
+      );
+      wall.position.set(side * (liq.vatHalfWidthM + wallThick * 0.5), wallCenterY, tubCenterZ);
+      wall.castShadow = true;
+      wall.receiveShadow = true;
+      root.add(wall);
+
+      const chime = new THREE.Mesh(
+        new THREE.BoxGeometry(0.18, 0.12, innerL + wallThick * 2 + 0.08),
+        chassisMat,
+      );
+      chime.position.set(
+        side * (liq.vatHalfWidthM + wallThick * 0.5),
+        floorTopY + wallH + 0.04,
+        tubCenterZ,
+      );
+      chime.castShadow = true;
+      root.add(chime);
+
+      for (let rz = tubRearZ + 0.85; rz <= tubFrontZ - 0.85; rz += 1.25) {
+        const rib = new THREE.Mesh(
+          new THREE.BoxGeometry(0.08, wallH - 0.08, 0.13),
+          tubMat,
+        );
+        rib.position.set(side * (liq.vatHalfWidthM + wallThick + 0.03), wallCenterY, rz);
+        rib.castShadow = true;
+        root.add(rib);
+      }
+    }
+
+    // Front & Rear Bulkheads
+    for (const endZ of [tubFrontZ, tubRearZ]) {
+      const bulkhead = new THREE.Mesh(
+        new THREE.BoxGeometry(innerW, wallH, wallThick),
+        tubMat,
+      );
+      bulkhead.position.set(0, wallCenterY, endZ);
+      bulkhead.castShadow = true;
+      bulkhead.receiveShadow = true;
+      root.add(bulkhead);
+
+      const topLip = new THREE.Mesh(
+        new THREE.BoxGeometry(innerW + wallThick * 2 + 0.04, 0.12, 0.18),
+        chassisMat,
+      );
+      topLip.position.set(0, floorTopY + wallH + 0.04, endZ);
+      root.add(topLip);
+    }
+
+    // Internal Anti-Slosh Top Baffle Cross-Ties + Splash Lip
+    for (const bz of [-2.2, 0, 2.2]) {
+      const tieBar = new THREE.Mesh(
+        new THREE.BoxGeometry(innerW, 0.08, 0.16),
+        innerLinerMat,
+      );
+      tieBar.position.set(0, floorTopY + wallH - 0.06, tubCenterZ + bz);
+      tieBar.castShadow = true;
+      root.add(tieBar);
+    }
+
+    // Front Inspection Ladder & Catwalk Step
+    for (const side of [-0.26, 0.26]) {
+      const rail = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.025, 0.025, wallH + 0.35, 8),
+        steelMat,
+      );
+      rail.position.set(side, wallCenterY + 0.15, tubFrontZ + 0.16);
+      root.add(rail);
+    }
+    for (let ry = floorTopY - 0.1; ry <= floorTopY + wallH + 0.15; ry += 0.32) {
+      const rung = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.018, 0.018, 0.52, 8),
+        steelMat,
+      );
+      rung.rotation.z = Math.PI / 2;
+      rung.position.set(0, ry, tubFrontZ + 0.16);
+      root.add(rung);
+    }
+
+    // Rear Sight-Glass Fluid Level Gauge
+    const gaugeHeight = liq.vatDepthM * 0.82;
+    const gaugeBottomY = floorTopY + 0.14;
+    const gaugeFrame = new THREE.Mesh(
+      new THREE.BoxGeometry(0.18, gaugeHeight + 0.12, 0.08),
+      chassisMat,
+    );
+    gaugeFrame.position.set(-0.74, gaugeBottomY + gaugeHeight * 0.5, tubRearZ - wallThick * 0.5 - 0.04);
+    root.add(gaugeFrame);
+
+    const gaugeBacking = new THREE.Mesh(
+      new THREE.BoxGeometry(0.1, gaugeHeight, 0.04),
+      innerLinerMat,
+    );
+    gaugeBacking.position.set(-0.74, gaugeBottomY + gaugeHeight * 0.5, tubRearZ - wallThick * 0.5 - 0.07);
+    root.add(gaugeBacking);
+
+    const gaugeMat = new THREE.MeshStandardMaterial({
+      color: id === 'open_water' ? 0x38bdf8 : id === 'open_slurry' ? 0xd97706 : 0xf97316,
+      emissive: id === 'open_water' ? 0x0284c7 : id === 'open_slurry' ? 0x92400e : 0xc2410c,
+      emissiveIntensity: 0.75,
+      roughness: 0.25,
+    });
+    const gaugeFillGeo = new THREE.BoxGeometry(0.08, 1.0, 0.05);
+    gaugeFillGeo.translate(0, 0.5, 0);
+    const gaugeFillMesh = new THREE.Mesh(gaugeFillGeo, gaugeMat);
+    gaugeFillMesh.position.set(-0.74, gaugeBottomY, tubRearZ - wallThick * 0.5 - 0.08);
+    gaugeFillMesh.scale.y = gaugeHeight;
+    root.add(gaugeFillMesh);
+
+    // Liquid Hazard / Fluid Type Placards (Rear & Sides)
+    const rearPlacard = new THREE.Mesh(
+      new THREE.BoxGeometry(0.42, 0.42, 0.03),
+      hazardMat,
+    );
+    rearPlacard.rotation.z = Math.PI / 4;
+    rearPlacard.position.set(0.55, wallCenterY, tubRearZ - wallThick * 0.5 - 0.02);
+    root.add(rearPlacard);
+
+    // Dynamic Liquid Body & Wave Surface Shader
+    const uniforms = {
+      uSloshX: { value: 0 },
+      uSloshZ: { value: 0 },
+      uFillHeight: { value: liq.vatDepthM * liq.initialFillRatio },
+      uVatDepth: { value: liq.vatDepthM },
+      uTime: { value: 0 },
+      uAgitation: { value: 0 },
+      uViscosity: { value: liq.viscosity },
+    };
+
+    const liquidMat = new THREE.MeshStandardMaterial({
+      color: liq.colorHex,
+      roughness: liq.roughness,
+      metalness: liq.metalness,
+      transparent: liq.opacity < 0.99,
+      opacity: liq.opacity,
+    });
+
+    const baseCol = new THREE.Color(liq.colorHex);
+    const deepCol = new THREE.Color(liq.deepColorHex);
+    const crestCol = new THREE.Color(liq.splashColorHex);
+
+    liquidMat.customProgramCacheKey = () => `articulated_liquid_${id}`;
+    liquidMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uSloshX = uniforms.uSloshX;
+      shader.uniforms.uSloshZ = uniforms.uSloshZ;
+      shader.uniforms.uFillHeight = uniforms.uFillHeight;
+      shader.uniforms.uVatDepth = uniforms.uVatDepth;
+      shader.uniforms.uTime = uniforms.uTime;
+      shader.uniforms.uAgitation = uniforms.uAgitation;
+      shader.uniforms.uViscosity = uniforms.uViscosity;
+      shader.uniforms.uDeepColor = { value: deepCol };
+      shader.uniforms.uCrestColor = { value: crestCol };
+      shader.uniforms.uBaseColor = { value: baseCol };
+
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+uniform float uSloshX;
+uniform float uSloshZ;
+uniform float uFillHeight;
+uniform float uVatDepth;
+uniform float uTime;
+uniform float uAgitation;
+uniform float uViscosity;
+varying float vLiquidTop;
+varying float vWaveCrest;`,
+        )
+        .replace(
+          '#include <beginnormal_vertex>',
+          `#include <beginnormal_vertex>
+float isTopNorm = step(0.0, position.y);
+if (isTopNorm > 0.5 && objectNormal.y > 0.5) {
+  float freqSpeedN = 2.6 + (1.0 - uViscosity) * 2.4;
+  float waveAmpN = (0.014 + uAgitation * 0.068) * (1.0 - uViscosity * 0.48);
+  float phaseAN = position.z * 2.1 + uTime * freqSpeedN;
+  float phaseBN = position.x * 2.3 - uTime * 1.9;
+  float dHdx = uSloshX + (-sin(phaseAN) * sin(phaseBN) * 2.3) * waveAmpN * 0.65;
+  float dHdz = uSloshZ + (cos(phaseAN) * cos(phaseBN) * 2.1) * waveAmpN * 0.65;
+  objectNormal = normalize(vec3(-dHdx, 1.0, -dHdz));
+}`,
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+float isTopVert = step(0.0, position.y);
+vLiquidTop = isTopVert;
+float freqSpeed = 2.6 + (1.0 - uViscosity) * 2.4;
+float waveA = sin(transformed.z * 2.1 + uTime * freqSpeed) * cos(transformed.x * 2.3 - uTime * 1.9);
+float waveB = cos(transformed.z * 4.3 - uTime * (3.8 - uViscosity * 1.4)) * sin(transformed.x * 3.6 + uTime * 2.7);
+float waveMix = waveA * 0.65 + waveB * 0.35;
+float waveAmp = (0.014 + uAgitation * 0.068) * (1.0 - uViscosity * 0.48);
+float sloshSlope = transformed.x * uSloshX + transformed.z * uSloshZ;
+float topHeight = clamp(uFillHeight + sloshSlope + waveMix * waveAmp, 0.05, uVatDepth + 0.05);
+vWaveCrest = clamp((sloshSlope * 2.2 + waveMix * (0.25 + uAgitation * 0.85)) * isTopVert, 0.0, 1.0);
+transformed.y = mix(0.0, topHeight, isTopVert);`,
+        );
+
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+uniform vec3 uDeepColor;
+uniform vec3 uCrestColor;
+uniform vec3 uBaseColor;
+uniform float uAgitation;
+varying float vLiquidTop;
+varying float vWaveCrest;`,
+        )
+        .replace(
+          '#include <color_fragment>',
+          `#include <color_fragment>
+vec3 gradCol = mix(uDeepColor, uBaseColor, clamp(0.45 + 0.55 * vLiquidTop, 0.0, 1.0));
+diffuseColor.rgb = mix(gradCol, uCrestColor, clamp(vWaveCrest * (0.18 + uAgitation * 0.38), 0.0, 0.52));`,
+        );
+    };
+    liquidMat.needsUpdate = true;
+
+    const liquidGeo = new THREE.BoxGeometry(innerW - 0.03, 1.0, innerL - 0.03, 12, 1, 24);
+    const liquidMesh = new THREE.Mesh(liquidGeo, liquidMat);
+    liquidMesh.position.set(0, floorTopY + 0.01, tubCenterZ);
+    liquidMesh.receiveShadow = true;
+    root.add(liquidMesh);
+
+    addTrailerDecalPlanes(
+      root,
+      innerL * 0.82,
+      1.28,
+      wallCenterY,
+      tubCenterZ,
+      liq.vatHalfWidthM + wallThick + 0.015,
+      livery,
+      maxAnisotropy,
+      decalMaterials,
+      decalTextures,
+    );
+
+    return {
+      root,
+      wheels,
+      brakeLights,
+      reverseLights,
+      paintMaterials,
+      decalMaterials,
+      lowerBuildupMaterials,
+      roofBuildupMaterials,
+      decalTextures,
+      liquidRefs: {
+        uniforms,
+        gaugeFillMesh,
+        gaugeMat,
+        vatDepthM: liq.vatDepthM,
+        initialFillRatio: liq.initialFillRatio,
+        splashColorHex: liq.splashColorHex,
+        vatHalfWidthM: liq.vatHalfWidthM,
+        vatHalfLengthM: liq.vatHalfLengthM,
+        vatFloorY: floorTopY + 0.01,
+        tubCenterZ,
+      },
+    };
+  }
+
+  // Default: Dry Van Cargo Box
   const sideMat = new THREE.MeshStandardMaterial({
     map: textures.trailerSide,
-    roughness: 0.42,
-    metalness: 0.25,
+    color: livery ? 0xf8fafc : 0xffffff,
+    roughness: livery?.roughness ?? 0.42,
+    metalness: livery?.metallic ?? 0.25,
   });
   const roofMat = new THREE.MeshStandardMaterial({
     color: 0xe2e8f0,
@@ -2255,6 +3232,8 @@ export function createTrailerModel(
     roughness: 0.48,
     metalness: 0.25,
   });
+  paintMaterials.push(sideMat);
+  roofBuildupMaterials.push(roofMat);
 
   const boxGeo = new THREE.BoxGeometry(2.54, 2.72, totalLen);
   const cargoBox = new THREE.Mesh(boxGeo, [
@@ -2269,6 +3248,19 @@ export function createTrailerModel(
   cargoBox.castShadow = true;
   cargoBox.receiveShadow = true;
   root.add(cargoBox);
+
+  addTrailerDecalPlanes(
+    root,
+    totalLen,
+    2.72,
+    2.58,
+    boxCenterZ,
+    1.27,
+    livery,
+    maxAnisotropy,
+    decalMaterials,
+    decalTextures,
+  );
 
   addCargoBoxDetailing(
     root,
@@ -2295,6 +3287,11 @@ export function createTrailerModel(
     wheels,
     brakeLights,
     reverseLights,
+    paintMaterials,
+    decalMaterials,
+    lowerBuildupMaterials,
+    roofBuildupMaterials,
+    decalTextures,
   };
 }
 

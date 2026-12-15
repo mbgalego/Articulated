@@ -108,17 +108,20 @@ function pointToPadDist(
 function naturalBackgroundHeight(x: number, z: number, boundsRadius: number): number {
   const r = Math.hypot(x, z);
   const rolling =
-    Math.sin(x * 0.045) * Math.cos(z * 0.042) * 2.2 +
-    Math.sin((x + z) * 0.025) * 1.6;
-  const rimStart = boundsRadius * 0.78;
-  const rimFactor = smoothstep(rimStart, boundsRadius + 32, r);
-  const rimRidge = rimFactor * (14 + Math.sin(Math.atan2(z, x) * 5) * 3.5);
+    Math.sin(x * 0.036) * Math.cos(z * 0.034) * 2.1 +
+    Math.sin((x + z) * 0.02) * 1.5;
+  const rimStart = boundsRadius * 0.88;
+  const rimFactor = smoothstep(rimStart, boundsRadius + 40, r);
+  const rimRidge = rimFactor * (16 + Math.sin(Math.atan2(z, x) * 5) * 3.8);
   return rolling + rimRidge - 1.2;
 }
 
 export function buildTerrainField(route: RouteDef): TerrainField {
-  const size = 240;
-  const resolution = 200; // 1.2m grid cells
+  const size = Math.max(
+    360,
+    Math.ceil(((route.boundsRadius + 75) * 2) / 20) * 20,
+  );
+  const resolution = Math.min(280, Math.round(size / 1.5));
   const stride = resolution + 1;
   const heights = new Float32Array(stride * stride);
   const roadMask = new Float32Array(stride * stride);
@@ -135,7 +138,7 @@ export function buildTerrainField(route: RouteDef): TerrainField {
       let bestNormDist = Infinity;
       let bestRawDist = Infinity;
       let bestY = 0;
-      let bestMargin = 8;
+      let bestMargin = 10;
 
       for (let i = 0; i < segments.length; i++) {
         const res = pointToSegmentDist(wx, wz, segments[i]);
@@ -144,7 +147,7 @@ export function buildTerrainField(route: RouteDef): TerrainField {
           bestNormDist = edgeDist;
           bestRawDist = Math.max(0, edgeDist);
           bestY = res.y;
-          bestMargin = 10;
+          bestMargin = 12;
         }
       }
 
@@ -155,7 +158,7 @@ export function buildTerrainField(route: RouteDef): TerrainField {
           bestNormDist = edgeDist;
           bestRawDist = edgeDist;
           bestY = res.y;
-          bestMargin = 11;
+          bestMargin = 13;
         }
       }
 
@@ -168,10 +171,10 @@ export function buildTerrainField(route: RouteDef): TerrainField {
         mask = 1;
       } else if (bestRawDist < bestMargin) {
         const blend = smoothstep(0, bestMargin, bestRawDist);
-        // Subtle embankment shoulder next to elevated roads
-        const shoulderY = bestY - blend * 1.4;
-        finalY = shoulderY * (1 - blend) + Math.max(bgY, bestY - 12) * blend;
-        mask = 1 - smoothstep(0, 1.4, bestRawDist);
+        const shoulderY = bestY - blend * 1.1;
+        const clampedBg = Math.min(bestY + 18, Math.max(bgY, bestY - 12));
+        finalY = shoulderY * (1 - blend) + clampedBg * blend;
+        mask = 1 - smoothstep(0, 1.5, bestRawDist);
       } else {
         finalY = Math.min(bgY, bestY + 18);
       }
@@ -263,7 +266,7 @@ export const ROUTES: RouteDef[] = [
     difficulty: 'Standard',
     description:
       'Pull out from Depot A, climb the loading causeway, thread the shipping container S-bend without clipping your trailer tail, and park inside Bay B.',
-    boundsRadius: 85,
+    boundsRadius: 132,
     environmentTint: 'coastal',
     startPos: { x: -46, z: 38, yaw: 0 },
     target: {
@@ -302,6 +305,9 @@ export const ROUTES: RouteDef[] = [
       { id: 'b2', kind: 'barrier', x: 26, z: -20, width: 0.9, length: 4.0, height: 1.05, yaw: 0.1 },
       { id: 'cn1', kind: 'cone', x: -38, z: 12, width: 0.6, length: 0.6, height: 0.85, yaw: 0 },
       { id: 'cn2', kind: 'cone', x: 18, z: -26, width: 0.6, length: 0.6, height: 0.85, yaw: 0 },
+      ...makeBarrierLine('hc_w', -57, 38, -57, 12, 4.8),
+      ...makeBarrierLine('hc_s', -26, 15, -10, 15, 4.6),
+      ...makeBarrierLine('hc_n', 18, -49, 54, -49, 4.8),
     ],
   },
   {
@@ -312,7 +318,7 @@ export const ROUTES: RouteDef[] = [
     difficulty: 'Technical',
     description:
       'Climb the steep 12% quarry haul road, swing wide around the upper crusher hairpin, and control trailer push down the descent into Loading Bay B.',
-    boundsRadius: 95,
+    boundsRadius: 140,
     environmentTint: 'quarry',
     startPos: { x: -56, z: 46, yaw: 0 },
     target: {
@@ -353,6 +359,8 @@ export const ROUTES: RouteDef[] = [
       { id: 'qb_gate1', kind: 'barrier', x: -4, z: -58, width: 0.9, length: 4.0, height: 1.05, yaw: 1.57 },
       { id: 'qb_gate2', kind: 'barrier', x: 44, z: 22, width: 0.9, length: 4.0, height: 1.05, yaw: 0.05 },
       { id: 'qb_gate3', kind: 'barrier', x: 60, z: 22, width: 0.9, length: 4.0, height: 1.05, yaw: -0.05 },
+      ...makeBarrierLine('qb_s', -66, 38, -66, 12, 4.8),
+      ...makeBarrierLine('qb_top', -26, -64, 18, -64, 4.8),
     ],
   },
   {
@@ -363,7 +371,7 @@ export const ROUTES: RouteDef[] = [
     difficulty: 'Challenging',
     description:
       'Ascend the mountain pass across the narrow viaduct, descend the winding grade to the depot apron, and reverse-dock 90° into Loading Bay B.',
-    boundsRadius: 98,
+    boundsRadius: 142,
     environmentTint: 'alpine',
     startPos: { x: -58, z: -38, yaw: Math.PI * 0.5 },
     target: {
@@ -402,6 +410,8 @@ export const ROUTES: RouteDef[] = [
       { id: 'av_pt2', kind: 'parked_trailer', x: 47.2, z: 46, width: 2.6, length: 12.2, height: 3.6, yaw: 0 },
       { id: 'av_c1', kind: 'container', x: 25, z: 24, width: 2.6, length: 10, height: 2.9, yaw: 0 },
       { id: 'av_p1', kind: 'pillar', x: 56, z: 26, width: 1.8, length: 1.8, height: 4.5, yaw: 0 },
+      ...makeBarrierLine('av_s', -68, -50, -38, -50, 4.8),
+      ...makeBarrierLine('av_d', 59, 34, 59, 56, 4.8),
     ],
   },
   {
@@ -412,7 +422,7 @@ export const ROUTES: RouteDef[] = [
     difficulty: 'Expert',
     description:
       'Power up the 14% concrete logistics ramp, thread the elevated deck columns, drop down the curved exit ramp, and squeeze past parked rigs to Bay B.',
-    boundsRadius: 100,
+    boundsRadius: 142,
     environmentTint: 'terminal',
     startPos: { x: -54, z: 50, yaw: 0 },
     target: {
@@ -452,6 +462,8 @@ export const ROUTES: RouteDef[] = [
       { id: 'tm_pt2', kind: 'parked_trailer', x: -10, z: -39, width: 2.6, length: 12.2, height: 3.6, yaw: Math.PI * 0.5 },
       ...makeBarrierLine('tm_b1', -40, -5, -14, -4, 4.8),
       { id: 'tm_b2', kind: 'barrier', x: 12, z: -41, width: 0.9, length: 4.2, height: 1.05, yaw: 1.5 },
+      ...makeBarrierLine('tm_ramp', -65, 48, -65, 22, 4.8),
+      ...makeBarrierLine('tm_east', 61, 14, 61, -18, 4.8),
     ],
   },
   {
@@ -462,7 +474,7 @@ export const ROUTES: RouteDef[] = [
     difficulty: 'Master',
     description:
       'Tackle consecutive uphill and downhill mountain switchbacks through narrow rock gates, then reverse-jackknife your rig into the summit pocket.',
-    boundsRadius: 105,
+    boundsRadius: 146,
     environmentTint: 'ridge',
     startPos: { x: -62, z: 54, yaw: Math.PI * 0.5 },
     target: {
@@ -502,6 +514,7 @@ export const ROUTES: RouteDef[] = [
       { id: 'rs_pt2', kind: 'parked_trailer', x: 56, z: -48.8, width: 2.6, length: 12.2, height: 3.6, yaw: Math.PI * 0.5 },
       ...makeBarrierLine('rs_b1', -32, 20, -28, 4, 4.6),
       ...makeBarrierLine('rs_b2', 54, -2, 50, -20, 4.6),
+      ...makeBarrierLine('rs_sw', -64, 66, -34, 65, 4.8),
     ],
   },
   {
@@ -512,7 +525,7 @@ export const ROUTES: RouteDef[] = [
     difficulty: 'Standard',
     description:
       'Drive off Depot A across the elevated pier weighbridge, swing wide around the crane yard U-turn, and line up cleanly in Bay B6.',
-    boundsRadius: 90,
+    boundsRadius: 138,
     environmentTint: 'coastal',
     startPos: { x: -52, z: -42, yaw: 0 },
     target: {
@@ -551,6 +564,8 @@ export const ROUTES: RouteDef[] = [
       { id: 'dw_pt2', kind: 'parked_trailer', x: 54.8, z: -36, width: 2.6, length: 12.2, height: 3.6, yaw: 0 },
       { id: 'dw_cn1', kind: 'cone', x: -42, z: 18, width: 0.6, length: 0.6, height: 0.85, yaw: 0 },
       { id: 'dw_cn2', kind: 'cone', x: 38, z: 18, width: 0.6, length: 0.6, height: 0.85, yaw: 0 },
+      ...makeBarrierLine('dw_pier', -26, 54, 24, 54, 4.8),
+      ...makeBarrierLine('dw_w', -64, -52, -64, -18, 4.8),
     ],
   },
   {
@@ -561,7 +576,7 @@ export const ROUTES: RouteDef[] = [
     difficulty: 'Technical',
     description:
       'Power up the sweeping granite quarry spiral around the central rock spire, hold steady down the back chute, and berth inside Bay B7.',
-    boundsRadius: 96,
+    boundsRadius: 142,
     environmentTint: 'quarry',
     startPos: { x: -58, z: 18, yaw: 0 },
     target: {
@@ -599,6 +614,7 @@ export const ROUTES: RouteDef[] = [
       { id: 'gs_r4', kind: 'boulder', x: -32, z: -38, width: 4.6, length: 4.4, height: 2.9, yaw: 0.9 },
       ...makeBarrierLine('gs_b1', -46, 44, -24, 62, 5.2),
       ...makeBarrierLine('gs_b2', 36, -34, 42, -10, 5.2),
+      ...makeBarrierLine('gs_rim', -26, -63, 18, -63, 4.8),
       { id: 'gs_g1', kind: 'barrier', x: 46, z: 20, width: 0.9, length: 4.0, height: 1.05, yaw: 0 },
       { id: 'gs_g2', kind: 'barrier', x: 62, z: 20, width: 0.9, length: 4.0, height: 1.05, yaw: 0 },
     ],
@@ -611,7 +627,7 @@ export const ROUTES: RouteDef[] = [
     difficulty: 'Technical',
     description:
       'Climb the west approach, cross two narrow alpine viaducts separated by a deep valley dip, and steer into the eastern timber yard berth.',
-    boundsRadius: 100,
+    boundsRadius: 144,
     environmentTint: 'alpine',
     startPos: { x: -64, z: 36, yaw: Math.PI * 0.5 },
     target: {
@@ -657,8 +673,8 @@ export const ROUTES: RouteDef[] = [
     subtitle: 'Tight Warehouse Corridors · 90° Reverse Dock',
     difficulty: 'Challenging',
     description:
-      'Navigate the narrow container canyon through tight right-angle turns, climb the cross-dock ramp, and back cleanly into Bay B9.',
-    boundsRadius: 94,
+      'Navigate the container canyon through tight right-angle turns, climb the cross-dock ramp, and back cleanly into Bay B9.',
+    boundsRadius: 138,
     environmentTint: 'terminal',
     startPos: { x: -56, z: -48, yaw: Math.PI * 0.5 },
     target: {
@@ -695,6 +711,8 @@ export const ROUTES: RouteDef[] = [
       { id: 'cc_pt1', kind: 'parked_trailer', x: 42.8, z: 48, width: 2.6, length: 12.2, height: 3.6, yaw: 0 },
       { id: 'cc_pt2', kind: 'parked_trailer', x: 53.2, z: 48, width: 2.6, length: 12.2, height: 3.6, yaw: 0 },
       { id: 'cc_p1', kind: 'pillar', x: 16, z: 24, width: 1.8, length: 1.8, height: 4.5, yaw: 0 },
+      ...makeBarrierLine('cc_b1', -64, -59, -24, -59, 4.8),
+      ...makeBarrierLine('cc_b2', 62, 16, 62, 54, 4.8),
     ],
   },
   {
@@ -705,7 +723,7 @@ export const ROUTES: RouteDef[] = [
     difficulty: 'Challenging',
     description:
       'Start atop the high quarry terrace, modulate your brakes down two steep switchback shelves as the trailer pushes forward, and stop in Bay B10.',
-    boundsRadius: 98,
+    boundsRadius: 142,
     environmentTint: 'quarry',
     startPos: { x: -56, z: -44, yaw: Math.PI * 0.5 },
     target: {
@@ -742,6 +760,7 @@ export const ROUTES: RouteDef[] = [
       ...makeBarrierLine('tmd_b2', -42, 16, -38, 42, 4.8),
       { id: 'tmd_g1', kind: 'barrier', x: 34, z: 41, width: 0.9, length: 4.0, height: 1.05, yaw: 1.57 },
       { id: 'tmd_g2', kind: 'barrier', x: 34, z: 55, width: 0.9, length: 4.0, height: 1.05, yaw: 1.57 },
+      ...makeBarrierLine('tmd_top', -64, -56, -24, -56, 4.8),
     ],
   },
   {
@@ -752,7 +771,7 @@ export const ROUTES: RouteDef[] = [
     difficulty: 'Challenging',
     description:
       'Traverse the raised coastal breakwater causeway, weave through the crane-pad chicanes, and reverse-park between parked port trailers.',
-    boundsRadius: 96,
+    boundsRadius: 140,
     environmentTint: 'coastal',
     startPos: { x: -58, z: 50, yaw: 0 },
     target: {
@@ -789,6 +808,8 @@ export const ROUTES: RouteDef[] = [
       { id: 'cs_pt2', kind: 'parked_trailer', x: 50, z: -42.8, width: 2.6, length: 12.2, height: 3.6, yaw: Math.PI * 0.5 },
       { id: 'cs_cn1', kind: 'cone', x: -24, z: -12, width: 0.6, length: 0.6, height: 0.85, yaw: 0 },
       { id: 'cs_cn2', kind: 'cone', x: 24, z: -36, width: 0.6, length: 0.6, height: 0.85, yaw: 0 },
+      ...makeBarrierLine('cs_wall', -69, 52, -69, 18, 4.8),
+      ...makeBarrierLine('cs_bay', 20, -64, 62, -64, 4.8),
     ],
   },
   {
@@ -799,7 +820,7 @@ export const ROUTES: RouteDef[] = [
     difficulty: 'Expert',
     description:
       'Climb the 13% east logistics ramp, thread the elevated deck support columns, descend the tight hairpin, and reverse-slot into Bay B12.',
-    boundsRadius: 102,
+    boundsRadius: 144,
     environmentTint: 'terminal',
     startPos: { x: 54, z: 52, yaw: Math.PI },
     target: {
@@ -836,6 +857,7 @@ export const ROUTES: RouteDef[] = [
       { id: 'mh_pt1', kind: 'parked_trailer', x: -55.2, z: -48, width: 2.6, length: 12.2, height: 3.6, yaw: 0 },
       { id: 'mh_pt2', kind: 'parked_trailer', x: -44.8, z: -48, width: 2.6, length: 12.2, height: 3.6, yaw: 0 },
       ...makeBarrierLine('mh_b1', 2, -16, -24, -16, 4.8),
+      ...makeBarrierLine('mh_east', 66, 52, 66, 16, 4.8),
     ],
   },
   {
@@ -846,7 +868,7 @@ export const ROUTES: RouteDef[] = [
     difficulty: 'Expert',
     description:
       'Battle steep alternating uphill and downhill mountain switchbacks through narrow granite gates and park at the high lookout bay.',
-    boundsRadius: 104,
+    boundsRadius: 146,
     environmentTint: 'alpine',
     startPos: { x: -58, z: -50, yaw: 0 },
     target: {
@@ -894,7 +916,7 @@ export const ROUTES: RouteDef[] = [
     difficulty: 'Expert',
     description:
       'Haul across the undulating redrock ridge road with blind hill crests and tight boulder chicanes into the far canyon freight berth.',
-    boundsRadius: 105,
+    boundsRadius: 148,
     environmentTint: 'ridge',
     startPos: { x: -60, z: 48, yaw: Math.PI * 0.5 },
     target: {
@@ -943,7 +965,7 @@ export const ROUTES: RouteDef[] = [
     difficulty: 'Master',
     description:
       'The ultimate test: climb a 14% ridge ramp, plunge into a boulder-lined valley dip, slalom depot columns, and jackknife-reverse into Bay B15.',
-    boundsRadius: 108,
+    boundsRadius: 150,
     environmentTint: 'ridge',
     startPos: { x: -62, z: -52, yaw: 0 },
     target: {
@@ -994,7 +1016,7 @@ export const ROUTES: RouteDef[] = [
     difficulty: 'Technical',
     description:
       'Navigate the floodlit midnight harbor terminal, crest the quay overpass on headlight beams, and thread the container stacks into Berth B16.',
-    boundsRadius: 96,
+    boundsRadius: 140,
     environmentTint: 'night_port',
     startPos: { x: -48, z: -42, yaw: 0 },
     target: {
@@ -1032,6 +1054,7 @@ export const ROUTES: RouteDef[] = [
       { id: 'mcp_cn1', kind: 'cone', x: 39.2, z: -25, width: 0.7, length: 0.7, height: 0.85, yaw: 0 },
       { id: 'mcp_cn2', kind: 'cone', x: 48.8, z: -25, width: 0.7, length: 0.7, height: 0.85, yaw: 0 },
       ...makeBarrierLine('mcp_b1', 8, 32, -22, 32, 4.6),
+      ...makeBarrierLine('mcp_w', -61, -50, -61, -18, 4.8),
     ],
   },
   {
@@ -1042,7 +1065,7 @@ export const ROUTES: RouteDef[] = [
     difficulty: 'Challenging',
     description:
       'Descend from the high moonlit quarry shelf down -11% hairpin curves guided by roadside reflectors and settle smoothly into Pit Bay B17.',
-    boundsRadius: 100,
+    boundsRadius: 144,
     environmentTint: 'night_mountain',
     startPos: { x: -54, z: 44, yaw: Math.PI * 0.5 },
     target: {
@@ -1089,7 +1112,7 @@ export const ROUTES: RouteDef[] = [
     difficulty: 'Expert',
     description:
       'Haul heavy nocturnal freight across wide sweeping harbor viaduct curves and reverse-check your alignment inside extra-long Bay B18.',
-    boundsRadius: 104,
+    boundsRadius: 146,
     environmentTint: 'night_port',
     startPos: { x: -56, z: -46, yaw: 0 },
     target: {
@@ -1126,6 +1149,7 @@ export const ROUTES: RouteDef[] = [
       { id: 'neb_pt1', kind: 'parked_trailer', x: 43.2, z: 42, width: 2.6, length: 12.2, height: 3.6, yaw: Math.PI },
       { id: 'neb_pt2', kind: 'parked_trailer', x: 56.8, z: 42, width: 2.6, length: 12.2, height: 3.6, yaw: Math.PI },
       ...makeBarrierLine('neb_b1', -26, 49, 10, 49, 4.8),
+      ...makeBarrierLine('neb_w', -70, -50, -70, -14, 4.8),
     ],
   },
   {
@@ -1136,7 +1160,7 @@ export const ROUTES: RouteDef[] = [
     difficulty: 'Master',
     description:
       'Climb the steep starlit mountain pass on twin headlights, drop through the rocky saddle, and back blind under yard floodlights into Bay B19.',
-    boundsRadius: 106,
+    boundsRadius: 148,
     environmentTint: 'night_mountain',
     startPos: { x: -58, z: -50, yaw: 0 },
     target: {
@@ -1175,6 +1199,164 @@ export const ROUTES: RouteDef[] = [
       ...makeBarrierLine('msh_b1', 54, 4, 54, 24, 4.6),
       { id: 'msh_cn1', kind: 'cone', x: 42, z: 42.5, width: 0.7, length: 0.7, height: 0.85, yaw: 0 },
       { id: 'msh_cn2', kind: 'cone', x: 42, z: 53.5, width: 0.7, length: 0.7, height: 0.85, yaw: 0 },
+    ],
+  },
+  {
+    id: 'grand_proving_grounds',
+    index: 20,
+    name: 'Grand Freight Proving Grounds',
+    subtitle: 'Expanded Play Zone · High-Speed Loop & Yards',
+    difficulty: 'Standard',
+    description:
+      'Explore the massive multi-zone proving district: sweep down the perimeter straight, weave concrete barrier chicanes across open freight aprons, and berth at East Gate B20.',
+    boundsRadius: 158,
+    environmentTint: 'terminal',
+    startPos: { x: -102, z: 82, yaw: 0 },
+    target: {
+      x: 98,
+      z: -74,
+      yaw: Math.PI * 0.5,
+      width: 5.2,
+      length: 23.5,
+      requireReverse: false,
+      label: 'Proving Gate B20',
+    },
+    pads: [
+      { x: -100, y: 0, z: 78, width: 34, length: 40, yaw: 0 },
+      { x: -24, y: 1.5, z: -26, width: 52, length: 42, yaw: 0 },
+      { x: 42, y: 3.6, z: 48, width: 44, length: 36, yaw: 0 },
+      { x: 94, y: 1.0, z: -74, width: 44, length: 36, yaw: 0 },
+    ],
+    roadSpines: [
+      [
+        { x: -102, y: 0, z: 92, width: 13 },
+        { x: -102, y: 0, z: 24, width: 12.5 },
+        { x: -72, y: 1.0, z: -32, width: 12.5 },
+        { x: -24, y: 1.5, z: -26, width: 13 },
+        { x: 18, y: 2.8, z: 16, width: 12.5 },
+        { x: 42, y: 3.6, z: 48, width: 12.5 },
+        { x: 86, y: 2.4, z: 10, width: 12.5 },
+        { x: 76, y: 1.0, z: -74, width: 13 },
+        { x: 108, y: 1.0, z: -74, width: 13 },
+      ],
+    ],
+    obstacles: [
+      ...makeBarrierLine('gpg_west', -116, 94, -116, 22, 4.6),
+      ...makeBarrierLine('gpg_south', -86, 98, -10, 98, 4.8),
+      ...makeBarrierLine('gpg_mid1', -50, 2, -18, 2, 4.6),
+      ...makeBarrierLine('gpg_mid2', 20, 66, 62, 66, 4.6),
+      ...makeBarrierLine('gpg_east', 112, -52, 112, 14, 4.8),
+      { id: 'gpg_c1', kind: 'container', x: -38, z: -42, width: 2.6, length: 12, height: 2.9, yaw: Math.PI * 0.5, color: '#1d4e73' },
+      { id: 'gpg_c2', kind: 'container', x: -6, z: -42, width: 2.6, length: 12, height: 2.9, yaw: Math.PI * 0.5, color: '#b93829' },
+      { id: 'gpg_c3', kind: 'container', x: 56, z: 30, width: 2.6, length: 12, height: 2.9, yaw: 0.25, color: '#2e6b4e' },
+      { id: 'gpg_p1', kind: 'pillar', x: 24, z: 44, width: 1.8, length: 1.8, height: 5.0, yaw: 0 },
+      { id: 'gpg_pt1', kind: 'parked_trailer', x: 96, z: -83, width: 2.6, length: 12.2, height: 3.6, yaw: Math.PI * 0.5 },
+      { id: 'gpg_pt2', kind: 'parked_trailer', x: 96, z: -65, width: 2.6, length: 12.2, height: 3.6, yaw: Math.PI * 0.5 },
+      { id: 'gpg_cn1', kind: 'cone', x: 74, z: -80, width: 0.7, length: 0.7, height: 0.85, yaw: 0 },
+      { id: 'gpg_cn2', kind: 'cone', x: 74, z: -68, width: 0.7, length: 0.7, height: 0.85, yaw: 0 },
+    ],
+  },
+  {
+    id: 'megaport_district',
+    index: 21,
+    name: 'Mega-Port Container District',
+    subtitle: 'Expanded Play Zone · Twin Quays & Reverse Slip',
+    difficulty: 'Technical',
+    description:
+      'Cross the sprawling coastal container district along concrete breakwater lanes, thread twin gantry yards, and reverse into Quay Slip B21.',
+    boundsRadius: 152,
+    environmentTint: 'coastal',
+    startPos: { x: -98, z: -80, yaw: Math.PI * 0.5 },
+    target: {
+      x: 92,
+      z: 76,
+      yaw: 0,
+      width: 4.8,
+      length: 19.0,
+      requireReverse: true,
+      label: 'Quay Slip B21 · Reverse',
+    },
+    pads: [
+      { x: -94, y: 0, z: -80, width: 38, length: 28, yaw: 0 },
+      { x: 0, y: 3.2, z: -48, width: 42, length: 30, yaw: 0 },
+      { x: -16, y: 2.4, z: 34, width: 44, length: 32, yaw: 0 },
+      { x: 86, y: 0.5, z: 62, width: 46, length: 50, yaw: 0 },
+    ],
+    roadSpines: [
+      [
+        { x: -108, y: 0, z: -80, width: 12.5 },
+        { x: -56, y: 1.0, z: -78, width: 12 },
+        { x: -8, y: 3.2, z: -48, width: 12 },
+        { x: 46, y: 3.0, z: -26, width: 12 },
+        { x: 32, y: 2.6, z: 22, width: 12 },
+        { x: -16, y: 2.4, z: 34, width: 12.5 },
+        { x: 34, y: 1.0, z: 58, width: 12.5 },
+        { x: 92, y: 0.5, z: 48, width: 13 },
+      ],
+    ],
+    obstacles: [
+      ...makeBarrierLine('mpd_n', -108, -94, -52, -94, 4.6),
+      ...makeBarrierLine('mpd_b1', -18, -62, 22, -62, 4.6),
+      ...makeBarrierLine('mpd_b2', 60, -34, 60, 12, 4.6),
+      ...makeBarrierLine('mpd_b3', -38, 18, -38, 48, 4.6),
+      ...makeBarrierLine('mpd_e', 108, 36, 108, 86, 4.8),
+      { id: 'mpd_c1', kind: 'container', x: -58, z: -60, width: 2.6, length: 12, height: 2.9, yaw: 0.25, color: '#b93829' },
+      { id: 'mpd_c2', kind: 'container', x: 16, z: -28, width: 2.6, length: 12, height: 2.9, yaw: 1.4, color: '#1d4e73' },
+      { id: 'mpd_c3', kind: 'container', x: 2, z: 58, width: 12, length: 2.6, height: 2.9, yaw: 0, color: '#2e6b4e' },
+      { id: 'mpd_pt1', kind: 'parked_trailer', x: 86.2, z: 76, width: 2.6, length: 12.2, height: 3.6, yaw: 0 },
+      { id: 'mpd_pt2', kind: 'parked_trailer', x: 97.8, z: 76, width: 2.6, length: 12.2, height: 3.6, yaw: 0 },
+    ],
+  },
+  {
+    id: 'midnight_alpine_grand_pass',
+    index: 22,
+    name: 'Midnight Alpine Grand Pass',
+    subtitle: 'Expanded Play Zone · Long Floodlit Hairpins',
+    difficulty: 'Master',
+    description:
+      'Tackle the long starlit mountain valley highway across elevated guardrails, sweeping boulder switchbacks, and a floodlit 90° summit pocket.',
+    boundsRadius: 158,
+    environmentTint: 'night_mountain',
+    startPos: { x: -102, z: -78, yaw: 0 },
+    target: {
+      x: 96,
+      z: 82,
+      yaw: -Math.PI * 0.5,
+      width: 4.7,
+      length: 18.2,
+      requireReverse: true,
+      label: 'Grand Summit B22 · Reverse',
+    },
+    pads: [
+      { x: -102, y: 0, z: -74, width: 28, length: 36, yaw: 0 },
+      { x: -18, y: 8.4, z: 48, width: 36, length: 30, yaw: 0 },
+      { x: 42, y: 5.4, z: -38, width: 34, length: 28, yaw: 0 },
+      { x: 86, y: 10.6, z: 80, width: 52, length: 38, yaw: 0 },
+    ],
+    roadSpines: [
+      [
+        { x: -102, y: 0, z: -90, width: 12 },
+        { x: -98, y: 1.6, z: -20, width: 11.5 },
+        { x: -68, y: 6.8, z: 38, width: 11.5 },
+        { x: -18, y: 8.4, z: 48, width: 12 },
+        { x: 18, y: 6.2, z: 2, width: 11.5 },
+        { x: 42, y: 5.4, z: -38, width: 12 },
+        { x: 86, y: 8.6, z: 14, width: 11.5 },
+        { x: 74, y: 10.6, z: 80, width: 12.5 },
+      ],
+    ],
+    obstacles: [
+      ...makeBarrierLine('mag_w', -114, -64, -114, -16, 4.8),
+      ...makeBarrierLine('mag_top', -42, 64, 8, 64, 4.8),
+      ...makeBarrierLine('mag_val', 22, -54, 62, -54, 4.8),
+      ...makeBarrierLine('mag_east', 102, -4, 102, 42, 4.8),
+      { id: 'mag_r1', kind: 'boulder', x: -73, z: 18, width: 4.8, length: 4.5, height: 3.1, yaw: 0.4 },
+      { id: 'mag_r2', kind: 'boulder', x: -4, z: 24, width: 4.6, length: 4.4, height: 3.0, yaw: 1.1 },
+      { id: 'mag_r3', kind: 'boulder', x: 58, z: -12, width: 4.8, length: 4.4, height: 3.1, yaw: 0.6 },
+      { id: 'mag_pt1', kind: 'parked_trailer', x: 96, z: 75.5, width: 2.6, length: 12.2, height: 3.6, yaw: Math.PI * 0.5 },
+      { id: 'mag_pt2', kind: 'parked_trailer', x: 96, z: 88.5, width: 2.6, length: 12.2, height: 3.6, yaw: Math.PI * 0.5 },
+      { id: 'mag_cn1', kind: 'cone', x: 82, z: 76, width: 0.7, length: 0.7, height: 0.85, yaw: 0 },
+      { id: 'mag_cn2', kind: 'cone', x: 82, z: 88, width: 0.7, length: 0.7, height: 0.85, yaw: 0 },
     ],
   },
 ];

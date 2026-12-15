@@ -29,8 +29,9 @@ export function createBlankCustomRoute(nextIndex: number): RouteDef {
     subtitle: 'Custom Maneuvering Course',
     difficulty: 'Technical',
     description: 'Player-created route.',
-    boundsRadius: 95,
+    boundsRadius: 135,
     environmentTint: 'quarry',
+    weather: { type: 'clear', intensity: 0 },
     startPos: { x: -48, z: 40, yaw: 0 },
     target: {
       x: 46,

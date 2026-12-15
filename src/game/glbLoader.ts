@@ -1,18 +1,29 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { TractorModelRefs, TrailerModelRefs } from './models';
+import { LiveryDef } from './types';
 
 const gltfLoader = new GLTFLoader();
 
 function configureGlbScene(
   root: THREE.Group,
   maxAnisotropy: number,
+  livery?: LiveryDef,
 ): {
   wheels: THREE.Object3D[];
   brakeLights: THREE.MeshStandardMaterial;
   reverseLights: THREE.MeshStandardMaterial;
+  paintMaterials: THREE.MeshStandardMaterial[];
+  lowerBuildupMaterials: THREE.MeshStandardMaterial[];
+  roofBuildupMaterials: THREE.MeshStandardMaterial[];
 } {
   const wheels: THREE.Object3D[] = [];
+  const paintMaterials: THREE.MeshStandardMaterial[] = [];
+  const lowerBuildupMaterials: THREE.MeshStandardMaterial[] = [];
+  const roofBuildupMaterials: THREE.MeshStandardMaterial[] = [];
+  const seenLower = new Set<THREE.Material>();
+  const seenRoof = new Set<THREE.Material>();
+  const clonedPaintMap = new Map<THREE.Material, THREE.MeshStandardMaterial>();
   let brakeMat: THREE.MeshStandardMaterial | null = null;
   let reverseMat: THREE.MeshStandardMaterial | null = null;
 
@@ -28,8 +39,13 @@ function configureGlbScene(
       mesh.castShadow = true;
       mesh.receiveShadow = true;
 
-      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-      for (const mat of mats) {
+      const isMulti = Array.isArray(mesh.material);
+      const mats: THREE.Material[] = Array.isArray(mesh.material)
+        ? [...mesh.material]
+        : [mesh.material];
+
+      for (let i = 0; i < mats.length; i++) {
+        const mat = mats[i];
         if (!mat) continue;
         const std = mat as THREE.MeshStandardMaterial;
 
@@ -40,12 +56,15 @@ function configureGlbScene(
         if (std.aoMap) std.aoMap.anisotropy = aniso;
         if (std.emissiveMap) std.emissiveMap.anisotropy = aniso;
 
+        const nameHint = `${mat.name ?? ''} ${obj.name ?? ''}`;
         if ((mat.name === 'brake_lights' || obj.name === 'brake_lights') && !brakeMat) {
           brakeMat = std;
           if (brakeMat.emissive && brakeMat.emissive.getHex() === 0) {
             brakeMat.emissive.setHex(0xef4444);
           }
-        } else if (
+          continue;
+        }
+        if (
           (mat.name === 'reverse_lights' || obj.name === 'reverse_lights') &&
           !reverseMat
         ) {
@@ -53,7 +72,41 @@ function configureGlbScene(
           if (reverseMat.emissive && reverseMat.emissive.getHex() === 0) {
             reverseMat.emissive.setHex(0xffffff);
           }
+          continue;
         }
+
+        if (/body|cab|paint|trailer_box/i.test(nameHint)) {
+          let painted = clonedPaintMap.get(mat);
+          if (!painted) {
+            painted = std.clone();
+            clonedPaintMap.set(mat, painted);
+            paintMaterials.push(painted);
+          }
+          if (livery) {
+            painted.color.setHex(livery.baseColor);
+            painted.metalness = livery.metallic;
+            painted.roughness = livery.roughness;
+          }
+          if (isMulti) {
+            mats[i] = painted;
+          } else {
+            mesh.material = painted;
+          }
+        } else if (/tire|wheel|chassis|frame|mud|skirt/i.test(nameHint)) {
+          if (!seenLower.has(mat)) {
+            seenLower.add(mat);
+            lowerBuildupMaterials.push(std);
+          }
+        } else if (/roof|top/i.test(nameHint)) {
+          if (!seenRoof.has(mat)) {
+            seenRoof.add(mat);
+            roofBuildupMaterials.push(std);
+          }
+        }
+      }
+
+      if (isMulti) {
+        mesh.material = mats;
       }
     }
   });
@@ -73,19 +126,34 @@ function configureGlbScene(
       emissiveIntensity: 0.05,
     });
 
-  return { wheels, brakeLights, reverseLights };
+  return {
+    wheels,
+    brakeLights,
+    reverseLights,
+    paintMaterials,
+    lowerBuildupMaterials,
+    roofBuildupMaterials,
+  };
 }
 
 export async function loadGlbTractorModel(
   url: string,
   maxAnisotropy: number,
+  livery?: LiveryDef,
 ): Promise<TractorModelRefs> {
   const gltf = await gltfLoader.loadAsync(url);
   const root = gltf.scene;
   root.rotation.order = 'YXZ';
   root.updateMatrixWorld(true);
 
-  const { wheels, brakeLights, reverseLights } = configureGlbScene(root, maxAnisotropy);
+  const {
+    wheels,
+    brakeLights,
+    reverseLights,
+    paintMaterials,
+    lowerBuildupMaterials,
+    roofBuildupMaterials,
+  } = configureGlbScene(root, maxAnisotropy, livery);
 
   const steerLeft =
     (root.getObjectByName('steer_left') as THREE.Group | undefined) ?? new THREE.Group();
@@ -115,23 +183,40 @@ export async function loadGlbTractorModel(
     brakeLights,
     reverseLights,
     exhaustTips,
+    paintMaterials,
+    lowerBuildupMaterials,
+    roofBuildupMaterials,
+    decalTextures: [],
   };
 }
 
 export async function loadGlbTrailerModel(
   url: string,
   maxAnisotropy: number,
+  livery?: LiveryDef,
 ): Promise<TrailerModelRefs> {
   const gltf = await gltfLoader.loadAsync(url);
   const root = gltf.scene;
   root.rotation.order = 'YXZ';
-  const { wheels, brakeLights, reverseLights } = configureGlbScene(root, maxAnisotropy);
+  const {
+    wheels,
+    brakeLights,
+    reverseLights,
+    paintMaterials,
+    lowerBuildupMaterials,
+    roofBuildupMaterials,
+  } = configureGlbScene(root, maxAnisotropy, livery);
 
   return {
     root,
     wheels,
     brakeLights,
     reverseLights,
+    paintMaterials,
+    decalMaterials: [],
+    lowerBuildupMaterials,
+    roofBuildupMaterials,
+    decalTextures: [],
   };
 }
 
@@ -139,6 +224,8 @@ export async function loadGlbDoubleTrailerModel(
   leadUrl: string,
   pupUrl: string,
   maxAnisotropy: number,
+  livery?: LiveryDef,
+  secondLivery?: LiveryDef,
 ): Promise<TrailerModelRefs> {
   const [leadGltf, pupGltf] = await Promise.all([
     gltfLoader.loadAsync(leadUrl),
@@ -147,20 +234,34 @@ export async function loadGlbDoubleTrailerModel(
 
   const root = leadGltf.scene;
   root.rotation.order = 'YXZ';
-  const lead = configureGlbScene(root, maxAnisotropy);
+  const lead = configureGlbScene(root, maxAnisotropy, livery);
 
   const secondRoot = pupGltf.scene;
   secondRoot.rotation.order = 'YXZ';
-  const pup = configureGlbScene(secondRoot, maxAnisotropy);
+  const pup = configureGlbScene(secondRoot, maxAnisotropy, secondLivery ?? livery);
 
   return {
     root,
     wheels: lead.wheels,
     brakeLights: lead.brakeLights,
     reverseLights: lead.reverseLights,
+    paintMaterials: lead.paintMaterials,
+    decalMaterials: [],
+    lowerBuildupMaterials: [
+      ...lead.lowerBuildupMaterials,
+      ...pup.lowerBuildupMaterials,
+    ],
+    roofBuildupMaterials: [
+      ...lead.roofBuildupMaterials,
+      ...pup.roofBuildupMaterials,
+    ],
+    decalTextures: [],
     secondRoot,
     secondWheels: pup.wheels,
     secondBrakeLights: pup.brakeLights,
     secondReverseLights: pup.reverseLights,
+    secondPaintMaterials: pup.paintMaterials,
+    secondDecalMaterials: [],
+    secondDecalTextures: [],
   };
 }

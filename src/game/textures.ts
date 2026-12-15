@@ -24,6 +24,7 @@ export interface ProceduralTextures {
   tireTread: THREE.CanvasTexture;
   containerWall: THREE.CanvasTexture;
   hazardStripe: THREE.CanvasTexture;
+  wetNoise: THREE.CanvasTexture;
   dispose: () => void;
 }
 
@@ -370,6 +371,30 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   hazardStripe.colorSpace = THREE.SRGBColorSpace;
   hazardStripe.anisotropy = aniso;
 
+  // 13. Seamless Wetness Puddle Mask Noise (linear data)
+  const [wetC, wetCtx] = makeCanvas(256, 256);
+  wetCtx.fillStyle = '#404040';
+  wetCtx.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 42; i++) {
+    const cx = Math.random() * 256;
+    const cy = Math.random() * 256;
+    const rad = 18 + Math.random() * 44;
+    for (const ox of [-256, 0, 256]) {
+      for (const oy of [-256, 0, 256]) {
+        const g = wetCtx.createRadialGradient(cx + ox, cy + oy, 2, cx + ox, cy + oy, rad);
+        g.addColorStop(0, 'rgba(245, 245, 245, 0.36)');
+        g.addColorStop(1, 'rgba(245, 245, 245, 0)');
+        wetCtx.fillStyle = g;
+        wetCtx.fillRect(cx + ox - rad, cy + oy - rad, rad * 2, rad * 2);
+      }
+    }
+  }
+  const wetNoise = new THREE.CanvasTexture(wetC);
+  wetNoise.wrapS = wetNoise.wrapT = THREE.RepeatWrapping;
+  wetNoise.repeat.set(6, 6);
+  wetNoise.colorSpace = THREE.NoColorSpace;
+  wetNoise.anisotropy = aniso;
+
   return {
     roadAsphalt,
     concretePad,
@@ -386,6 +411,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     tireTread,
     containerWall,
     hazardStripe,
+    wetNoise,
     dispose: () => {
       roadAsphalt.dispose();
       concretePad.dispose();
@@ -402,6 +428,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
       tireTread.dispose();
       containerWall.dispose();
       hazardStripe.dispose();
+      wetNoise.dispose();
     },
   };
 }

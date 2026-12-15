@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { GameHUD } from './components/GameHUD';
 import { LevelEditor } from './components/LevelEditor';
+import { SettingsPanel } from './components/SettingsPanel';
 import { TitleMenu } from './components/TitleMenu';
+import { TripSetup } from './components/TripSetup';
 import {
   cloneRouteAsCustom,
   createBlankCustomRoute,
@@ -9,15 +11,31 @@ import {
   saveCustomRoutes,
 } from './game/customRoutes';
 import { ROUTES } from './game/routes';
+import {
+  loadCustomConvoys,
+  loadLiverySelection,
+  loadLoadoutPreference,
+  LoadoutPreference,
+  loadSettings,
+  saveCustomConvoys,
+  saveLiverySelection,
+  saveLoadoutPreference,
+  saveSettings,
+} from './game/SettingsManager';
 import { TruckSceneManager } from './game/TruckSceneManager';
 import {
   ControlInput,
+  ConvoySkinSet,
   FleetSelection,
+  GameSettings,
   HudTelemetry,
+  LiverySelection,
   MenuShowcaseFocus,
+  PayloadClass,
   RouteDef,
   RouteRecord,
   ScoreRank,
+  WeatherOverride,
 } from './game/types';
 
 const STORAGE_KEY = 'kingpin_haul_records_v1';
@@ -43,6 +61,16 @@ const INITIAL_TELEMETRY: HudTelemetry = {
   completed: false,
   cameraAzimuthDeg: 0,
   cameraMode: 'iso',
+  payloadClass: 'standard',
+  payloadKg: 10000,
+  cgHeightM: 2.1,
+  weatherType: 'clear',
+  weatherIntensity: 0,
+  gripFactor: 1.0,
+  windSpeedMs: 0,
+  cleanRunMultiplier: 1.25,
+  cleanConditionsMet: 3,
+  drsScale: 1.0,
 };
 
 const RANK_ORDER: Record<ScoreRank, number> = {
@@ -83,6 +111,13 @@ export default function App() {
   const [customRoutes, setCustomRoutes] = useState<RouteDef[]>(loadCustomRoutes);
   const [currentRoute, setCurrentRoute] = useState<RouteDef>(ROUTES[0]);
   const [fleet, setFleet] = useState<FleetSelection>(loadFleet);
+  const [loadout, setLoadout] = useState<LoadoutPreference>(loadLoadoutPreference);
+  const [settings, setSettings] = useState<GameSettings>(loadSettings);
+  const [liverySelection, setLiverySelection] =
+    useState<LiverySelection>(loadLiverySelection);
+  const [customConvoys, setCustomConvoys] =
+    useState<ConvoySkinSet[]>(loadCustomConvoys);
+
   const [appMode, setAppMode] = useState<'menu' | 'playing' | 'editor'>('menu');
   const [editingRoute, setEditingRoute] = useState<RouteDef | null>(null);
   const editorReturnModeRef = useRef<'menu' | 'playing'>('menu');
@@ -91,6 +126,8 @@ export default function App() {
   const [audioEnabled, setAudioEnabled] = useState(false);
   const [showRouteMenu, setShowRouteMenu] = useState(false);
   const [showFleetMenu, setShowFleetMenu] = useState(false);
+  const [showTripSetup, setShowTripSetup] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
   const [contextLost, setContextLost] = useState(false);
 
   const allRoutes = useMemo(
@@ -135,6 +172,13 @@ export default function App() {
               : existing.bestRank
             : bd.rank
           : existing?.bestRank;
+        const bestNormalizedScore = bd
+          ? existing?.bestNormalizedScore !== undefined
+            ? Math.max(existing.bestNormalizedScore, bd.normalizedScore)
+            : bd.normalizedScore
+          : existing?.bestNormalizedScore;
+        const isCleanNow = Boolean(bd && bd.cleanConditionsMet === 3);
+        const bestCleanRun = Boolean(existing?.bestCleanRun || isCleanNow);
 
         const updated: Record<string, RouteRecord> = {
           ...prev,
@@ -144,6 +188,8 @@ export default function App() {
             bestScore,
             bestStars,
             bestRank,
+            bestNormalizedScore,
+            bestCleanRun,
           },
         };
         try {
@@ -157,6 +203,9 @@ export default function App() {
   }, []);
 
   const initialFleetRef = useRef<FleetSelection>(fleet);
+  const initialLoadoutRef = useRef<LoadoutPreference>(loadout);
+  const initialSettingsRef = useRef<GameSettings>(settings);
+  const initialLiveryRef = useRef<LiverySelection>(liverySelection);
 
   useEffect(() => {
     const el = mountRef.current;
@@ -167,6 +216,9 @@ export default function App() {
       handleTelemetry,
       (lost) => setContextLost(lost),
       initialFleetRef.current,
+      initialLoadoutRef.current,
+      initialSettingsRef.current,
+      initialLiveryRef.current,
     );
     managerRef.current = manager;
 
@@ -191,6 +243,66 @@ export default function App() {
       // Ignore quota errors
     }
     managerRef.current?.setFleet(nextFleet);
+  }, []);
+
+  const handleChangePayload = useCallback((payloadClass: PayloadClass) => {
+    setLoadout((prev) => {
+      const next = { ...prev, payloadClass };
+      saveLoadoutPreference(next);
+      return next;
+    });
+    managerRef.current?.configureSession({ payloadClass });
+  }, []);
+
+  const handleChangeWeather = useCallback(
+    (weatherOverride: WeatherOverride | null) => {
+      setLoadout((prev) => {
+        const next = { ...prev, weatherOverride };
+        saveLoadoutPreference(next);
+        return next;
+      });
+      managerRef.current?.configureSession({ weatherOverride });
+    },
+    [],
+  );
+
+  const handleChangeSettings = useCallback((next: GameSettings) => {
+    setSettings(next);
+    saveSettings(next);
+    managerRef.current?.applySettings(next);
+  }, []);
+
+  const handleChangeLivery = useCallback((next: LiverySelection) => {
+    setLiverySelection(next);
+    saveLiverySelection(next);
+    managerRef.current?.applyLivery(next);
+  }, []);
+
+  const handleSaveConvoy = useCallback(
+    (name: string) => {
+      const nextSet: ConvoySkinSet = {
+        id: `convoy_custom_${Date.now()}`,
+        name,
+        tractorLiveryId: liverySelection.tractorLiveryId,
+        trailerLiveryId: liverySelection.trailerLiveryId,
+        secondTrailerLiveryId: liverySelection.secondTrailerLiveryId,
+        builtin: false,
+      };
+      setCustomConvoys((prev) => {
+        const next = [nextSet, ...prev];
+        saveCustomConvoys(next);
+        return next;
+      });
+    },
+    [liverySelection],
+  );
+
+  const handleDeleteConvoy = useCallback((id: string) => {
+    setCustomConvoys((prev) => {
+      const next = prev.filter((c) => c.id !== id);
+      saveCustomConvoys(next);
+      return next;
+    });
   }, []);
 
   const upsertCustomRoute = useCallback(
@@ -218,6 +330,8 @@ export default function App() {
   const handlePlay = useCallback(() => {
     setShowRouteMenu(false);
     setShowFleetMenu(false);
+    setShowTripSetup(false);
+    setShowSettings(false);
     setAppMode('playing');
     managerRef.current?.setMenuMode(false);
   }, []);
@@ -225,6 +339,8 @@ export default function App() {
   const handleReturnToMenu = useCallback(() => {
     setShowRouteMenu(false);
     setShowFleetMenu(false);
+    setShowTripSetup(false);
+    setShowSettings(false);
     setAppMode('menu');
     managerRef.current?.setMenuMode(true);
   }, []);
@@ -233,6 +349,8 @@ export default function App() {
     editorReturnModeRef.current = appMode === 'menu' ? 'menu' : 'playing';
     setShowRouteMenu(false);
     setShowFleetMenu(false);
+    setShowTripSetup(false);
+    setShowSettings(false);
     const blank = createBlankCustomRoute(allRoutes.length + 1);
     setAppMode('editor');
     setEditingRoute(blank);
@@ -243,6 +361,8 @@ export default function App() {
       editorReturnModeRef.current = appMode === 'menu' ? 'menu' : 'playing';
       setShowRouteMenu(false);
       setShowFleetMenu(false);
+      setShowTripSetup(false);
+      setShowSettings(false);
       setAppMode('editor');
       if (customRouteIds.has(route.id)) {
         setEditingRoute(route);
@@ -333,6 +453,22 @@ export default function App() {
     managerRef.current?.setMenuFocus(focus);
   }, []);
 
+  const handleZoomMenuCamera = useCallback((deltaDist: number) => {
+    managerRef.current?.zoomCameraBy(deltaDist);
+  }, []);
+
+  const handleRotateMenuCamera = useCallback((deltaRad: number) => {
+    managerRef.current?.rotateCameraBy(deltaRad);
+  }, []);
+
+  const handleSetMenuAutoOrbit = useCallback((enabled: boolean) => {
+    managerRef.current?.setMenuAutoOrbit(enabled);
+  }, []);
+
+  const handleResetMenuCamera = useCallback(() => {
+    managerRef.current?.resetMenuCamera();
+  }, []);
+
   const handleVirtualInput = useCallback((partial: Partial<ControlInput>) => {
     managerRef.current?.setVirtualInput(partial);
   }, []);
@@ -362,15 +498,29 @@ export default function App() {
           customRouteIds={customRouteIds}
           fleet={fleet}
           records={records}
+          payloadClass={loadout.payloadClass}
+          weatherOverride={loadout.weatherOverride}
+          activeWeatherType={telemetry.weatherType}
+          liverySelection={liverySelection}
+          customConvoys={customConvoys}
           audioEnabled={audioEnabled}
           onToggleAudio={handleToggleAudio}
           onMenuFocusChange={handleMenuFocusChange}
+          onZoomCamera={handleZoomMenuCamera}
+          onRotateCamera={handleRotateMenuCamera}
+          onSetAutoOrbit={handleSetMenuAutoOrbit}
+          onResetCamera={handleResetMenuCamera}
           onPlay={handlePlay}
           onSelectFleet={handleSelectFleet}
           onSelectRoute={handleSelectRoute}
           onCreateCustomRoute={handleCreateCustomRoute}
           onEditRoute={handleEditRoute}
           onDeleteCustomRoute={handleDeleteCustomRoute}
+          onOpenTripSetup={() => setShowTripSetup(true)}
+          onOpenSettings={() => setShowSettings(true)}
+          onChangeLivery={handleChangeLivery}
+          onSaveConvoy={handleSaveConvoy}
+          onDeleteConvoy={handleDeleteConvoy}
         />
       )}
 
@@ -382,6 +532,9 @@ export default function App() {
           fleet={fleet}
           telemetry={telemetry}
           records={records}
+          settings={settings}
+          liverySelection={liverySelection}
+          customConvoys={customConvoys}
           audioEnabled={audioEnabled}
           onToggleAudio={handleToggleAudio}
           showRouteMenu={showRouteMenu}
@@ -399,6 +552,11 @@ export default function App() {
           onCreateCustomRoute={handleCreateCustomRoute}
           onEditRoute={handleEditRoute}
           onDeleteCustomRoute={handleDeleteCustomRoute}
+          onOpenTripSetup={() => setShowTripSetup(true)}
+          onOpenSettings={() => setShowSettings(true)}
+          onChangeLivery={handleChangeLivery}
+          onSaveConvoy={handleSaveConvoy}
+          onDeleteConvoy={handleDeleteConvoy}
           onRestart={handleRestart}
           onReturnToMenu={handleReturnToMenu}
           onToggleCameraMode={handleToggleCameraMode}
@@ -418,6 +576,28 @@ export default function App() {
           onDuplicate={handleDuplicateInEditor}
         />
       )}
+
+      <TripSetup
+        open={showTripSetup}
+        route={currentRoute}
+        fleet={fleet}
+        payloadClass={loadout.payloadClass}
+        weatherOverride={loadout.weatherOverride}
+        activeWeatherType={telemetry.weatherType}
+        activeWeatherIntensity={telemetry.weatherIntensity}
+        onChangePayload={handleChangePayload}
+        onChangeWeather={handleChangeWeather}
+        onClose={() => setShowTripSetup(false)}
+      />
+
+      <SettingsPanel
+        open={showSettings}
+        settings={settings}
+        effectiveQuality={managerRef.current?.getEffectiveQuality() ?? settings.quality}
+        isSoftwareGl={managerRef.current?.isSoftwareWebGL() ?? false}
+        onChange={handleChangeSettings}
+        onClose={() => setShowSettings(false)}
+      />
     </div>
   );
 }

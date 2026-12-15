@@ -2,10 +2,23 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { TruckAudioEngine } from './audio';
 import {
+  BuildupTracker,
+  BuildupUniforms,
+  patchBuildupMaterial,
+} from './BuildupSystem';
+import {
+  BIOME_PALETTES,
+  computeGrip,
+  EnvironmentDirector,
+  isNightBiome,
+  pickRandomWeatherConfig,
+} from './environment';
+import {
   loadGlbDoubleTrailerModel,
   loadGlbTractorModel,
   loadGlbTrailerModel,
 } from './glbLoader';
+import { getLiveryById } from './liveries';
 import {
   createObstacleMesh,
   createTractorModel,
@@ -13,35 +26,59 @@ import {
   TractorModelRefs,
   TrailerModelRefs,
 } from './models';
+import { PerformanceTracker } from './performance';
 import {
   createInitialPhysicsState,
-  isDoubleTrailerId,
   normalizeAngle,
   syncCoupledTrailerPositions,
   TRUCK_SPECS,
   TruckPhysicsEngine,
 } from './physics';
+import { RenderPipeline } from './RenderPipeline';
+import {
+  CARGO_CATALOG,
+  effectivePayloadKg,
+  isDoubleTrailerId,
+  TRAILER_SPECS,
+} from './rigSpecs';
 import { buildTerrainField, ROUTES } from './routes';
 import {
   computeLiveScore,
+  computeModifiers,
   computeScoreBreakdown,
   evaluateParkingPrecision,
 } from './scoring';
+import {
+  DEFAULT_LIVERY_SELECTION,
+  DEFAULT_LOADOUT,
+  DEFAULT_SETTINGS,
+  LoadoutPreference,
+} from './SettingsManager';
 import { createProceduralTextures, ProceduralTextures } from './textures';
+import { TireMarkSystem } from './TireMarks';
 import {
   ControlInput,
   EditorSelection,
   EditorTool,
   FleetSelection,
+  GameSettings,
   HudTelemetry,
+  LiverySelection,
   MenuShowcaseFocus,
+  PayloadClass,
+  QualityTier,
   RouteDef,
   ScoreBreakdown,
+  SessionConfig,
   TerrainField,
   TractorId,
   TrailerId,
   TruckPhysicsState,
+  WeatherConfig,
+  WeatherOverride,
 } from './types';
+import { WeatherManager } from './weather';
+import { WeatherParticleSystem } from './weatherParticles';
 
 export interface EditorCallbacks {
   onSelect: (sel: EditorSelection) => void;
@@ -52,63 +89,79 @@ export interface EditorCallbacks {
 const _vec3A = new THREE.Vector3();
 const _vec3B = new THREE.Vector3();
 
-const BIOME_PALETTES: Record<
-  RouteDef['environmentTint'],
-  { sky: number; fog: number; grassLow: number; grassHigh: number; rock: number }
-> = {
-  coastal: {
-    sky: 0xc8d8e6,
-    fog: 0xc2d3e2,
-    grassLow: 0x4b6344,
-    grassHigh: 0x5c7351,
-    rock: 0x6c727a,
-  },
-  quarry: {
-    sky: 0xd9cbb8,
-    fog: 0xd4c5b2,
-    grassLow: 0x7d6b52,
-    grassHigh: 0x917c60,
-    rock: 0x6b6057,
-  },
-  alpine: {
-    sky: 0xbdd1e4,
-    fog: 0xb7cce0,
-    grassLow: 0x3f5b42,
-    grassHigh: 0x557154,
-    rock: 0x666d78,
-  },
-  terminal: {
-    sky: 0xc4cdd8,
-    fog: 0xbfc9d4,
-    grassLow: 0x4b5548,
-    grassHigh: 0x5a6355,
-    rock: 0x646c75,
-  },
-  ridge: {
-    sky: 0xd4c7ba,
-    fog: 0xcebfae,
-    grassLow: 0x576143,
-    grassHigh: 0x746b53,
-    rock: 0x5f5a56,
-  },
-  night_port: {
-    sky: 0x060b16,
-    fog: 0x091020,
-    grassLow: 0x1b2628,
-    grassHigh: 0x26343a,
-    rock: 0x2b3442,
-  },
-  night_mountain: {
-    sky: 0x050812,
-    fog: 0x080e1c,
-    grassLow: 0x172421,
-    grassHigh: 0x22312e,
-    rock: 0x29303b,
-  },
-};
+interface SurfaceUniforms {
+  uWetness: { value: number };
+  uSnowCover: { value: number };
+  uWetNoise: { value: THREE.Texture };
+}
+
+function patchSurfaceWetnessMaterial(
+  mat: THREE.MeshStandardMaterial,
+  uniforms: SurfaceUniforms,
+  key: string,
+): void {
+  mat.customProgramCacheKey = () => `articulated_surface_${key}`;
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uWetness = uniforms.uWetness;
+    shader.uniforms.uSnowCover = uniforms.uSnowCover;
+    shader.uniforms.uWetNoise = uniforms.uWetNoise;
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+varying vec3 vSurfaceWorldPos;`,
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+vSurfaceWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`,
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+uniform float uWetness;
+uniform float uSnowCover;
+uniform sampler2D uWetNoise;
+varying vec3 vSurfaceWorldPos;`,
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+float surfPuddle = texture2D(uWetNoise, vSurfaceWorldPos.xz * 0.045).r;
+diffuseColor.rgb *= mix(1.0, 0.78, clamp(uWetness * (0.45 + 0.55 * surfPuddle), 0.0, 0.9));
+diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.86, 0.90, 0.95), clamp(uSnowCover * (0.38 + 0.35 * surfPuddle), 0.0, 0.72));`,
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+float wetPuddleRough = texture2D(uWetNoise, vSurfaceWorldPos.xz * 0.045).r;
+roughnessFactor = mix(roughnessFactor, 0.14, clamp(uWetness * (0.5 + 0.65 * wetPuddleRough), 0.0, 0.88));`,
+      );
+  };
+  mat.needsUpdate = true;
+}
+
+function createSoftSmokeTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 64;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d')!;
+  const grad = ctx.createRadialGradient(32, 32, 2, 32, 32, 30);
+  grad.addColorStop(0, 'rgba(255,255,255,0.85)');
+  grad.addColorStop(0.45, 'rgba(255,255,255,0.32)');
+  grad.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 64, 64);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
 
 interface ExhaustPuff {
-  mesh: THREE.Mesh;
+  sprite: THREE.Sprite;
   vx: number;
   vy: number;
   vz: number;
@@ -118,13 +171,39 @@ interface ExhaustPuff {
 
 export class TruckSceneManager {
   private container: HTMLElement;
-  private renderer: THREE.WebGLRenderer;
+  private pipeline: RenderPipeline;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
-  private isSoftwareGl: boolean;
   private textures: ProceduralTextures;
   private physics = new TruckPhysicsEngine();
   public audio = new TruckAudioEngine();
+
+  private envDirector!: EnvironmentDirector;
+  private weatherManager: WeatherManager;
+  private weatherParticles: WeatherParticleSystem;
+  private tireMarks: TireMarkSystem;
+  private buildupTracker = new BuildupTracker();
+  private buildupUniforms: BuildupUniforms = {
+    uMudLevel: { value: 0 },
+    uSnowLevel: { value: 0 },
+  };
+  private surfaceUniforms!: SurfaceUniforms;
+  private perfTracker = new PerformanceTracker();
+
+  private settings: GameSettings;
+  private liverySelection: LiverySelection;
+  private weatherOverride: WeatherOverride | null;
+  private rolledRandomWeather: WeatherConfig | null = null;
+  private pendingRandomRollOnPlay = false;
+  private sessionConfig: SessionConfig;
+
+  private get renderer(): THREE.WebGLRenderer {
+    return this.pipeline.renderer;
+  }
+
+  private get isSoftwareGl(): boolean {
+    return this.pipeline.isSoftwareGl;
+  }
 
   private keyLight!: THREE.DirectionalLight;
   private hemiLight!: THREE.HemisphereLight;
@@ -150,6 +229,9 @@ export class TruckSceneManager {
   private exhaustSpawnTimer = 0;
   private dustPuffs: ExhaustPuff[] = [];
   private dustSpawnTimer = 0;
+  private spillDrops: ExhaustPuff[] = [];
+  private spillSpawnTimer = 0;
+  private smokeTex: THREE.CanvasTexture | null = null;
 
   private targetZoneBeacons: THREE.MeshStandardMaterial[] = [];
   private targetZoneFloorMat!: THREE.MeshBasicMaterial;
@@ -161,6 +243,8 @@ export class TruckSceneManager {
   // Menu & Camera state
   private menuMode = true;
   private menuFocus: MenuShowcaseFocus = 'overview';
+  private menuAutoOrbit = true;
+  private menuOrbitResumeAt = 0;
   private cameraMode: 'iso' | 'rear' = 'iso';
   private spotterYawOffset = 0.34;
   private camAzimuth = Math.PI * 0.25;
@@ -217,6 +301,7 @@ export class TruckSceneManager {
 
   // Game progress
   private elapsedSec = 0;
+  private worldTimeSec = 0;
   private alignmentTimer = 0;
   private completed = false;
   private lastScoreBreakdown: ScoreBreakdown | undefined;
@@ -233,59 +318,71 @@ export class TruckSceneManager {
     onTelemetry: (t: HudTelemetry) => void,
     onContextLoss: (lost: boolean) => void,
     initialFleet: FleetSelection = { tractorId: 'glb_hauler', trailerId: 'glb_trailer' },
+    initialLoadout: LoadoutPreference = DEFAULT_LOADOUT,
+    initialSettings: GameSettings = DEFAULT_SETTINGS,
+    initialLivery: LiverySelection = DEFAULT_LIVERY_SELECTION,
   ) {
     this.container = container;
     this.onTelemetry = onTelemetry;
     this.onContextLoss = onContextLoss;
     this.fleet = { ...initialFleet };
-
-    this.isSoftwareGl = (() => {
-      const gl = document.createElement('canvas').getContext('webgl2');
-      if (!gl) return true;
-      const ext = gl.getExtension('WEBGL_debug_renderer_info');
-      const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
-      const gpu = String(gl.getParameter(param));
-      gl.getExtension('WEBGL_lose_context')?.loseContext();
-      return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
-    })();
-
-    this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
-      powerPreference: 'high-performance',
-    });
-    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
-    this.renderer.setPixelRatio(
-      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2),
-    );
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.renderer.setSize(container.clientWidth, container.clientHeight);
-    this.renderer.domElement.style.display = 'block';
-    this.renderer.domElement.style.width = '100%';
-    this.renderer.domElement.style.height = '100%';
-    this.renderer.domElement.style.touchAction = 'none';
-    container.appendChild(this.renderer.domElement);
+    this.settings = { ...initialSettings };
+    this.liverySelection = { ...initialLivery };
+    this.weatherOverride = initialLoadout.weatherOverride
+      ? { ...initialLoadout.weatherOverride }
+      : null;
+    if (this.weatherOverride?.type === 'random') {
+      this.rolledRandomWeather = pickRandomWeatherConfig();
+    }
+    this.sessionConfig = {
+      trailerId: this.fleet.trailerId,
+      payloadClass: initialLoadout.payloadClass,
+      weather: this.resolveWeatherConfig(ROUTES[0]),
+    };
 
     this.scene = new THREE.Scene();
+    const aspect = Math.max(0.1, container.clientWidth / Math.max(1, container.clientHeight));
+    this.camera = new THREE.PerspectiveCamera(34, aspect, 0.5, 720);
+
+    this.pipeline = new RenderPipeline(
+      container,
+      this.scene,
+      this.camera,
+      this.settings.quality,
+      this.settings.dynamicResolution,
+    );
+
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     pmrem.dispose();
 
-    const aspect = Math.max(0.1, container.clientWidth / Math.max(1, container.clientHeight));
-    this.camera = new THREE.PerspectiveCamera(34, aspect, 0.5, 450);
-
     this.textures = createProceduralTextures(
-      this.renderer.capabilities.getMaxAnisotropy(),
+      this.pipeline.getMaxAnisotropy(),
     );
     for (const val of Object.values(this.textures)) {
       if (val && (val as THREE.Texture).isTexture) {
         this.sharedTextureSet.add(val as THREE.Texture);
       }
     }
+    this.surfaceUniforms = {
+      uWetness: { value: 0 },
+      uSnowCover: { value: 0 },
+      uWetNoise: { value: this.textures.wetNoise },
+    };
 
     this.setupLighting();
+    this.envDirector = new EnvironmentDirector(
+      this.scene,
+      this.renderer,
+      this.hemiLight,
+      this.keyLight,
+      this.rimLight,
+    );
+    this.weatherManager = new WeatherManager(this.sessionConfig.weather);
+    this.weatherParticles = new WeatherParticleSystem(this.scene);
+    this.weatherParticles.setQuality(this.pipeline.getQuality());
+    this.tireMarks = new TireMarkSystem(this.scene);
+
     this.setupTruckModels();
     this.scene.add(this.routeGroup);
     this.scene.add(this.editorGroup);
@@ -299,6 +396,105 @@ export class TruckSceneManager {
 
     this.lastTime = performance.now();
     this.tick();
+  }
+
+  private resolveWeatherConfig(route: RouteDef): WeatherConfig {
+    if (this.weatherOverride?.type === 'random') {
+      if (!this.rolledRandomWeather) {
+        this.rolledRandomWeather = pickRandomWeatherConfig();
+      }
+      return { ...this.rolledRandomWeather };
+    }
+    return this.weatherOverride
+      ? { ...this.weatherOverride }
+      : route.weather
+        ? { ...route.weather }
+        : { type: 'clear', intensity: 0 };
+  }
+
+  private rebuildSessionState(route: RouteDef): void {
+    this.sessionConfig = {
+      trailerId: this.fleet.trailerId,
+      payloadClass: this.sessionConfig.payloadClass,
+      weather: this.resolveWeatherConfig(route),
+    };
+    this.state = createInitialPhysicsState(route, this.terrain, this.sessionConfig);
+  }
+
+  public getEffectiveQuality(): QualityTier {
+    return this.pipeline.getQuality();
+  }
+
+  public isSoftwareWebGL(): boolean {
+    return this.pipeline.isSoftwareGl;
+  }
+
+  public configureSession(partial: {
+    payloadClass?: PayloadClass;
+    weatherOverride?: WeatherOverride | null;
+  }): void {
+    if (partial.payloadClass !== undefined) {
+      this.sessionConfig = {
+        ...this.sessionConfig,
+        payloadClass: partial.payloadClass,
+      };
+      if (this.state) {
+        this.state.payloadClass = partial.payloadClass;
+      }
+    }
+    if (partial.weatherOverride !== undefined) {
+      this.weatherOverride = partial.weatherOverride
+        ? { ...partial.weatherOverride }
+        : null;
+      if (this.weatherOverride?.type === 'random') {
+        this.rolledRandomWeather = pickRandomWeatherConfig();
+        this.pendingRandomRollOnPlay = false;
+      } else {
+        this.rolledRandomWeather = null;
+      }
+      const nextWeather = this.resolveWeatherConfig(this.currentRoute);
+      this.sessionConfig = {
+        ...this.sessionConfig,
+        weather: nextWeather,
+      };
+      if (this.menuMode || this.elapsedSec < 0.25) {
+        this.weatherManager.reset(nextWeather);
+      } else {
+        this.weatherManager.setWeather(nextWeather);
+      }
+      const wState = this.weatherManager.getState();
+      this.surfaceUniforms.uWetness.value = wState.wetness;
+      this.surfaceUniforms.uSnowCover.value = wState.snowCover;
+      this.envDirector.apply(this.currentRoute, wState);
+    }
+    if (this.state) {
+      this.emitTelemetry(true);
+    }
+  }
+
+  public applySettings(next: GameSettings): void {
+    this.settings = { ...next };
+    this.pipeline.setQuality(next.quality);
+    this.pipeline.setDynamicResolution(next.dynamicResolution);
+    this.weatherParticles.setQuality(this.pipeline.getQuality());
+    this.updateShadowFrustumSize();
+    if (this.state) {
+      this.emitTelemetry(true);
+    }
+  }
+
+  public applyLivery(sel: LiverySelection): void {
+    const tractorChanged = sel.tractorLiveryId !== this.liverySelection.tractorLiveryId;
+    const trailerChanged =
+      sel.trailerLiveryId !== this.liverySelection.trailerLiveryId ||
+      sel.secondTrailerLiveryId !== this.liverySelection.secondTrailerLiveryId;
+    this.liverySelection = { ...sel };
+    if (tractorChanged) {
+      this.applyTractorChoice(this.fleet.tractorId);
+    }
+    if (trailerChanged) {
+      this.applyTrailerChoice(this.fleet.trailerId);
+    }
   }
 
   private setupLighting(): void {
@@ -339,10 +535,7 @@ export class TruckSceneManager {
   }
 
   private isNightRoute(route: RouteDef = this.currentRoute): boolean {
-    return (
-      route.environmentTint === 'night_port' ||
-      route.environmentTint === 'night_mountain'
-    );
+    return isNightBiome(route.environmentTint);
   }
 
   private isDoubleTrailer(): boolean {
@@ -350,6 +543,8 @@ export class TruckSceneManager {
   }
 
   private updateShadowFrustumSize(): void {
+    const quality = this.pipeline?.getQuality() ?? 'high';
+    this.keyLight.castShadow = !this.isSoftwareGl && quality !== 'low';
     const d = this.isDoubleTrailer() ? 35 : 28;
     this.keyLight.shadow.camera.left = -d;
     this.keyLight.shadow.camera.right = d;
@@ -358,16 +553,30 @@ export class TruckSceneManager {
     this.keyLight.shadow.camera.updateProjectionMatrix();
   }
 
+  private patchVehicleBuildup(
+    lowerMats: THREE.MeshStandardMaterial[],
+    roofMats: THREE.MeshStandardMaterial[],
+  ): void {
+    for (const m of lowerMats) {
+      patchBuildupMaterial(m, 'lower', this.buildupUniforms);
+    }
+    for (const m of roofMats) {
+      patchBuildupMaterial(m, 'roof', this.buildupUniforms);
+    }
+  }
+
   private applyTractorChoice(id: TractorId): void {
     const seq = ++this.tractorLoadSeq;
-    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    const maxAniso = this.pipeline.getMaxAnisotropy();
+    const livery = getLiveryById(this.liverySelection.tractorLiveryId);
 
     const swapIn = (refs: TractorModelRefs) => {
       if (this.tractorRefs) {
-        this.disposeObjectGroup(this.tractorRefs.root);
+        this.disposeObjectGroup(this.tractorRefs.root, this.tractorRefs.decalTextures);
       }
       this.tractorRefs = refs;
       this.tractorRefs.root.rotation.order = 'YXZ';
+      this.patchVehicleBuildup(refs.lowerBuildupMaterials, refs.roofBuildupMaterials);
       this.scene.add(this.tractorRefs.root);
       this.syncMenuModelVisibility();
       if (this.state) {
@@ -377,40 +586,48 @@ export class TruckSceneManager {
 
     if (id === 'glb_hauler') {
       if (!this.tractorRefs) {
-        swapIn(createTractorModel('long_nose', this.textures));
+        swapIn(createTractorModel('long_nose', this.textures, livery, maxAniso));
       }
-      loadGlbTractorModel('/models/tractor.glb', maxAniso)
+      loadGlbTractorModel('/models/tractor.glb', maxAniso, livery)
         .then((refs) => {
           if (this.disposed || seq !== this.tractorLoadSeq) {
-            this.disposeObjectGroup(refs.root);
+            this.disposeObjectGroup(refs.root, refs.decalTextures);
             return;
           }
           swapIn(refs);
         })
         .catch(() => {
           if (!this.disposed && seq === this.tractorLoadSeq) {
-            swapIn(createTractorModel('long_nose', this.textures));
+            swapIn(createTractorModel('long_nose', this.textures, livery, maxAniso));
           }
         });
       return;
     }
 
-    swapIn(createTractorModel(id, this.textures));
+    swapIn(createTractorModel(id, this.textures, livery, maxAniso));
   }
 
   private applyTrailerChoice(id: TrailerId): void {
     const seq = ++this.trailerLoadSeq;
-    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    const maxAniso = this.pipeline.getMaxAnisotropy();
+    const livery = getLiveryById(this.liverySelection.trailerLiveryId);
+    const secondLivery = getLiveryById(
+      this.liverySelection.secondTrailerLiveryId ?? this.liverySelection.trailerLiveryId,
+    );
 
     const swapIn = (refs: TrailerModelRefs) => {
       if (this.trailerRefs) {
-        this.disposeObjectGroup(this.trailerRefs.root);
+        this.disposeObjectGroup(this.trailerRefs.root, this.trailerRefs.decalTextures);
         if (this.trailerRefs.secondRoot) {
-          this.disposeObjectGroup(this.trailerRefs.secondRoot);
+          this.disposeObjectGroup(
+            this.trailerRefs.secondRoot,
+            this.trailerRefs.secondDecalTextures,
+          );
         }
       }
       this.trailerRefs = refs;
       this.trailerRefs.root.rotation.order = 'YXZ';
+      this.patchVehicleBuildup(refs.lowerBuildupMaterials, refs.roofBuildupMaterials);
       this.scene.add(this.trailerRefs.root);
       if (this.trailerRefs.secondRoot) {
         this.trailerRefs.secondRoot.rotation.order = 'YXZ';
@@ -425,7 +642,7 @@ export class TruckSceneManager {
 
     if (id === 'glb_trailer' || id === 'glb_double') {
       const fallbackId = id === 'glb_double' ? 'double_van' : 'box_van';
-      swapIn(createTrailerModel(fallbackId, this.textures));
+      swapIn(createTrailerModel(fallbackId, this.textures, livery, secondLivery, maxAniso));
 
       const loaderPromise =
         id === 'glb_double'
@@ -433,14 +650,18 @@ export class TruckSceneManager {
               '/models/trailer_1.glb',
               '/models/trailer_2.glb',
               maxAniso,
+              livery,
+              secondLivery,
             )
-          : loadGlbTrailerModel('/models/trailer.glb', maxAniso);
+          : loadGlbTrailerModel('/models/trailer.glb', maxAniso, livery);
 
       loaderPromise
         .then((refs) => {
           if (this.disposed || seq !== this.trailerLoadSeq) {
-            this.disposeObjectGroup(refs.root);
-            if (refs.secondRoot) this.disposeObjectGroup(refs.secondRoot);
+            this.disposeObjectGroup(refs.root, refs.decalTextures);
+            if (refs.secondRoot) {
+              this.disposeObjectGroup(refs.secondRoot, refs.secondDecalTextures);
+            }
             return;
           }
           swapIn(refs);
@@ -451,41 +672,58 @@ export class TruckSceneManager {
       return;
     }
 
-    swapIn(createTrailerModel(id, this.textures));
+    swapIn(createTrailerModel(id, this.textures, livery, secondLivery, maxAniso));
   }
 
   private setupTruckModels(): void {
     this.applyTractorChoice(this.fleet.tractorId);
     this.applyTrailerChoice(this.fleet.trailerId);
 
-    // Exhaust puff pool
-    const puffGeo = new THREE.SphereGeometry(0.24, 8, 8);
+    this.smokeTex = createSoftSmokeTexture();
+
+    // Soft sprite diesel exhaust puff pool
     for (let i = 0; i < 14; i++) {
-      const mat = new THREE.MeshBasicMaterial({
-        color: 0x334155,
+      const mat = new THREE.SpriteMaterial({
+        map: this.smokeTex,
+        color: 0x3b4452,
         transparent: true,
         opacity: 0,
         depthWrite: false,
       });
-      const mesh = new THREE.Mesh(puffGeo, mat);
-      mesh.visible = false;
-      this.scene.add(mesh);
-      this.exhaustPuffs.push({ mesh, vx: 0, vy: 0, vz: 0, life: 0, maxLife: 1 });
+      const sprite = new THREE.Sprite(mat);
+      sprite.visible = false;
+      this.scene.add(sprite);
+      this.exhaustPuffs.push({ sprite, vx: 0, vy: 0, vz: 0, life: 0, maxLife: 1 });
     }
 
-    // Off-road dust puff pool
-    const dustGeo = new THREE.SphereGeometry(0.32, 8, 8);
+    // Soft sprite off-road dust puff pool
     for (let i = 0; i < 16; i++) {
-      const mat = new THREE.MeshBasicMaterial({
+      const mat = new THREE.SpriteMaterial({
+        map: this.smokeTex,
         color: 0xb89f7d,
         transparent: true,
         opacity: 0,
         depthWrite: false,
       });
-      const mesh = new THREE.Mesh(dustGeo, mat);
-      mesh.visible = false;
-      this.scene.add(mesh);
-      this.dustPuffs.push({ mesh, vx: 0, vy: 0, vz: 0, life: 0, maxLife: 1 });
+      const sprite = new THREE.Sprite(mat);
+      sprite.visible = false;
+      this.scene.add(sprite);
+      this.dustPuffs.push({ sprite, vx: 0, vy: 0, vz: 0, life: 0, maxLife: 1 });
+    }
+
+    // Soft sprite liquid spill droplet pool
+    for (let i = 0; i < 28; i++) {
+      const mat = new THREE.SpriteMaterial({
+        map: this.smokeTex,
+        color: 0xdbeafe,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+      });
+      const sprite = new THREE.Sprite(mat);
+      sprite.visible = false;
+      this.scene.add(sprite);
+      this.spillDrops.push({ sprite, vx: 0, vy: 0, vz: 0, life: 0, maxLife: 1 });
     }
   }
 
@@ -506,7 +744,10 @@ export class TruckSceneManager {
     }
   }
 
-  private disposeObjectGroup(group: THREE.Object3D): void {
+  private disposeObjectGroup(
+    group: THREE.Object3D,
+    extraTextures?: THREE.Texture[],
+  ): void {
     this.scene.remove(group);
     group.traverse((child) => {
       if ((child as THREE.Mesh).isMesh) {
@@ -523,6 +764,13 @@ export class TruckSceneManager {
         }
       }
     });
+    if (extraTextures) {
+      for (const tex of extraTextures) {
+        if (tex && !this.sharedTextureSet.has(tex)) {
+          tex.dispose();
+        }
+      }
+    }
   }
 
   public setFleet(nextFleet: FleetSelection): void {
@@ -531,6 +779,10 @@ export class TruckSceneManager {
     if (!tractorChanged && !trailerChanged) return;
 
     this.fleet = { ...nextFleet };
+    this.sessionConfig = {
+      ...this.sessionConfig,
+      trailerId: this.fleet.trailerId,
+    };
 
     if (tractorChanged) {
       this.applyTractorChoice(this.fleet.tractorId);
@@ -542,7 +794,7 @@ export class TruckSceneManager {
 
     if (this.state) {
       if (trailerChanged) {
-        syncCoupledTrailerPositions(this.state, this.terrain, this.isDoubleTrailer());
+        syncCoupledTrailerPositions(this.state, this.terrain, this.fleet.trailerId);
       }
       this.syncMenuModelVisibility();
       if (this.menuMode) {
@@ -556,6 +808,17 @@ export class TruckSceneManager {
   }
 
   public loadRoute(route: RouteDef): void {
+    if (this.weatherOverride?.type === 'random') {
+      this.rolledRandomWeather = pickRandomWeatherConfig();
+      this.pendingRandomRollOnPlay = false;
+    }
+    this.weatherManager.reset(this.resolveWeatherConfig(route));
+    this.tireMarks.reset();
+    this.buildupTracker.reset();
+    this.buildupUniforms.uMudLevel.value = 0;
+    this.buildupUniforms.uSnowLevel.value = 0;
+    this.weatherParticles.clearSpray();
+    this.pipeline.freezeDrs(500);
     this.rebuildRouteGeometry(route);
     this.resetTruck();
   }
@@ -566,33 +829,10 @@ export class TruckSceneManager {
 
     const palette = BIOME_PALETTES[route.environmentTint];
     const isNight = this.isNightRoute(route);
-
-    this.scene.background = new THREE.Color(palette.sky);
-    this.scene.fog = new THREE.FogExp2(palette.fog, isNight ? 0.0049 : 0.0046);
-    this.scene.environmentIntensity = isNight ? 0.24 : 1.0;
-    this.renderer.toneMappingExposure = isNight ? 1.15 : 1.08;
-
-    if (isNight) {
-      this.hemiLight.color.setHex(0x3a5a8c);
-      this.hemiLight.groundColor.setHex(0x0f172a);
-      this.hemiLight.intensity = 0.42;
-
-      this.keyLight.color.setHex(0x8cb8eb);
-      this.keyLight.intensity = 0.76;
-
-      this.rimLight.color.setHex(0x38588c);
-      this.rimLight.intensity = 0.3;
-    } else {
-      this.hemiLight.color.setHex(0xcbe2f8);
-      this.hemiLight.groundColor.setHex(0x5c5346);
-      this.hemiLight.intensity = 0.72;
-
-      this.keyLight.color.setHex(0xfff1d6);
-      this.keyLight.intensity = 2.1;
-
-      this.rimLight.color.setHex(0x9ec5eb);
-      this.rimLight.intensity = 0.62;
-    }
+    const wState = this.weatherManager.getState();
+    this.surfaceUniforms.uWetness.value = wState.wetness;
+    this.surfaceUniforms.uSnowCover.value = wState.snowCover;
+    this.envDirector.apply(route, wState);
 
     this.terrain = buildTerrainField(route);
     this.buildTerrainMesh(palette);
@@ -600,6 +840,7 @@ export class TruckSceneManager {
     this.buildStartAndTargetZones(route);
     this.buildObstacles(route);
     this.buildPerimeterFoliage(route, palette);
+    this.buildPerimeterMarkers(route);
     if (isNight) {
       this.buildNightAtmosphere(route);
     }
@@ -613,9 +854,13 @@ export class TruckSceneManager {
     this.editorSelected = null;
     this.completed = false;
     this.physics.reset();
+    this.tireMarks.reset();
+    this.weatherParticles.clearSpray();
+    this.weatherManager.reset(this.resolveWeatherConfig(route));
 
-    const cx = Math.max(-45, Math.min(45, (route.startPos.x + route.target.x) * 0.35));
-    const cz = Math.max(-45, Math.min(45, (route.startPos.z + route.target.z) * 0.35));
+    const panClamp = Math.min(115, route.boundsRadius * 0.72);
+    const cx = Math.max(-panClamp, Math.min(panClamp, (route.startPos.x + route.target.x) * 0.35));
+    const cz = Math.max(-panClamp, Math.min(panClamp, (route.startPos.z + route.target.z) * 0.35));
     this.editorPanOffset.set(cx, 0, cz);
     this.editorTargetPanOffset.set(cx, 0, cz);
     this.targetCamAzimuth = Math.PI * 0.25;
@@ -626,7 +871,7 @@ export class TruckSceneManager {
     this.camDistance = 72;
 
     this.rebuildRouteGeometry(route);
-    this.state = createInitialPhysicsState(route, this.terrain, this.isDoubleTrailer());
+    this.rebuildSessionState(route);
     this.syncTruckVisuals(0.016);
     this.rebuildEditorHandles(route, null);
   }
@@ -713,14 +958,23 @@ export class TruckSceneManager {
     if (!this.editorActive) return;
     const prevObsCount = this.currentRoute.obstacles.length;
     const prevBiome = this.currentRoute.environmentTint;
+    const prevWeatherType = this.currentRoute.weather?.type;
     this.currentRoute = route;
     this.editorSelected = selected;
+
+    if (prevWeatherType !== route.weather?.type) {
+      this.weatherManager.reset(this.resolveWeatherConfig(route));
+      const wState = this.weatherManager.getState();
+      this.surfaceUniforms.uWetness.value = wState.wetness;
+      this.surfaceUniforms.uSnowCover.value = wState.snowCover;
+      this.envDirector.apply(route, wState);
+    }
 
     const needsFull = rebuildTerrain || prevBiome !== route.environmentTint || prevObsCount !== route.obstacles.length;
 
     if (!needsFull) {
       // Fast 60fps path for moving/rotating start, target, or existing obstacles
-      this.state = createInitialPhysicsState(route, this.terrain, this.isDoubleTrailer());
+      this.rebuildSessionState(route);
       this.syncTruckVisuals(0.016);
 
       if (this.startGroupRef) {
@@ -756,7 +1010,7 @@ export class TruckSceneManager {
       }
       this.lastTerrainRebuildMs = now;
       this.rebuildRouteGeometry(route);
-      this.state = createInitialPhysicsState(route, this.terrain, this.isDoubleTrailer());
+      this.rebuildSessionState(route);
       this.syncTruckVisuals(0.016);
       this.rebuildEditorHandles(route, selected);
     } else if (this.pendingRebuildTimer === null) {
@@ -765,11 +1019,7 @@ export class TruckSceneManager {
         if (!this.editorActive) return;
         this.lastTerrainRebuildMs = performance.now();
         this.rebuildRouteGeometry(this.currentRoute);
-        this.state = createInitialPhysicsState(
-          this.currentRoute,
-          this.terrain,
-          this.isDoubleTrailer(),
-        );
+        this.rebuildSessionState(this.currentRoute);
         this.syncTruckVisuals(0.016);
         this.rebuildEditorHandles(this.currentRoute, this.editorSelected);
       }, 60);
@@ -779,11 +1029,17 @@ export class TruckSceneManager {
   public resetTruck(): void {
     this.physics.reset();
     this.clearAllInputs();
-    this.state = createInitialPhysicsState(
-      this.currentRoute,
-      this.terrain,
-      this.isDoubleTrailer(),
-    );
+    this.tireMarks.reset();
+    this.buildupTracker.reset();
+    this.buildupUniforms.uMudLevel.value = 0;
+    this.buildupUniforms.uSnowLevel.value = 0;
+    this.weatherParticles.clearSpray();
+    this.weatherManager.reset(this.resolveWeatherConfig(this.currentRoute));
+    const wState = this.weatherManager.getState();
+    this.surfaceUniforms.uWetness.value = wState.wetness;
+    this.surfaceUniforms.uSnowCover.value = wState.snowCover;
+    this.envDirector.apply(this.currentRoute, wState);
+    this.rebuildSessionState(this.currentRoute);
     this.elapsedSec = 0;
     this.alignmentTimer = 0;
     this.completed = false;
@@ -791,7 +1047,7 @@ export class TruckSceneManager {
 
     for (const d of this.dustPuffs) {
       d.life = 0;
-      d.mesh.visible = false;
+      d.sprite.visible = false;
     }
 
     const wasAtMap = this.menuMode && this.menuFocus === 'map';
@@ -940,6 +1196,7 @@ export class TruckSceneManager {
       roughness: 0.9,
       metalness: 0.02,
     });
+    patchSurfaceWetnessMaterial(mat, this.surfaceUniforms, 'terrain');
 
     const terrainMesh = new THREE.Mesh(geo, mat);
     terrainMesh.receiveShadow = true;
@@ -957,6 +1214,7 @@ export class TruckSceneManager {
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1,
     });
+    patchSurfaceWetnessMaterial(padMat, this.surfaceUniforms, 'pad');
 
     for (const pad of route.pads) {
       const geo = new THREE.PlaneGeometry(pad.width, pad.length);
@@ -986,6 +1244,7 @@ export class TruckSceneManager {
       polygonOffsetFactor: -2,
       polygonOffsetUnits: -2,
     });
+    patchSurfaceWetnessMaterial(roadMat, this.surfaceUniforms, 'road');
 
     for (const spine of route.roadSpines) {
       if (spine.length < 2) continue;
@@ -1377,7 +1636,7 @@ export class TruckSceneManager {
     palette: { grassLow: number; rock: number },
   ): void {
     // Instanced pine trees & rocks around road slopes and outer ridge
-    const treeCount = 130;
+    const treeCount = 190;
     const trunkGeo = new THREE.CylinderGeometry(0.22, 0.34, 2.2, 7);
     trunkGeo.translate(0, 1.1, 0);
     const trunkMat = new THREE.MeshStandardMaterial({ color: 0x4b382a, roughness: 0.92 });
@@ -1405,9 +1664,9 @@ export class TruckSceneManager {
       return seed / 4294967296;
     };
 
-    for (let attempt = 0; attempt < 900 && placed < treeCount; attempt++) {
+    for (let attempt = 0; attempt < 1400 && placed < treeCount; attempt++) {
       const angle = rand() * Math.PI * 2;
-      const dist = 16 + rand() * (route.boundsRadius + 16);
+      const dist = 16 + rand() * (route.boundsRadius + 24);
       const x = Math.cos(angle) * dist;
       const z = Math.sin(angle) * dist;
 
@@ -1447,6 +1706,59 @@ export class TruckSceneManager {
     this.routeGroup.add(crowns);
   }
 
+  private buildPerimeterMarkers(route: RouteDef): void {
+    // Visible orange-capped perimeter bollards around the circular boundary so players never hit an unseen wall
+    const maxCount = 36;
+    const radius = Math.max(40, route.boundsRadius - 1.2);
+
+    const postGeo = new THREE.CylinderGeometry(0.16, 0.22, 1.5, 8);
+    postGeo.translate(0, 0.75, 0);
+    const postMat = new THREE.MeshStandardMaterial({
+      color: 0x334155,
+      roughness: 0.7,
+      metalness: 0.35,
+    });
+
+    const capGeo = new THREE.CylinderGeometry(0.17, 0.17, 0.35, 8);
+    capGeo.translate(0, 1.5, 0);
+    const capMat = new THREE.MeshStandardMaterial({
+      color: 0xf97316,
+      emissive: 0xea580c,
+      emissiveIntensity: 0.45,
+      roughness: 0.35,
+    });
+
+    const posts = new THREE.InstancedMesh(postGeo, postMat, maxCount);
+    const caps = new THREE.InstancedMesh(capGeo, capMat, maxCount);
+    const dummy = new THREE.Object3D();
+    let placed = 0;
+
+    for (let i = 0; i < maxCount; i++) {
+      const a = (i / maxCount) * Math.PI * 2;
+      const x = Math.cos(a) * radius;
+      const z = Math.sin(a) * radius;
+      if (this.terrain.isRoadAt(x, z) > 0.25) continue;
+      const y = this.terrain.heightAt(x, z);
+      dummy.position.set(x, y - 0.1, z);
+      dummy.rotation.set(0, -a, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      posts.setMatrixAt(placed, dummy.matrix);
+      caps.setMatrixAt(placed, dummy.matrix);
+      placed++;
+    }
+
+    posts.count = placed;
+    caps.count = placed;
+    posts.instanceMatrix.needsUpdate = true;
+    caps.instanceMatrix.needsUpdate = true;
+    posts.computeBoundingSphere();
+    caps.computeBoundingSphere();
+
+    this.routeGroup.add(posts);
+    this.routeGroup.add(caps);
+  }
+
   private buildNightAtmosphere(route: RouteDef): void {
     // 1. Procedural Starfield Dome + Crescent Moon
     const starCount = 380;
@@ -1462,7 +1774,7 @@ export class TruckSceneManager {
     for (let i = 0; i < starCount; i++) {
       const theta = rand() * Math.PI * 2;
       const phi = 0.14 + rand() * 1.15; // keep above horizon
-      const r = 180 + rand() * 35;
+      const r = 250 + rand() * 50;
       starPos[i * 3] = Math.cos(theta) * Math.cos(phi) * r;
       starPos[i * 3 + 1] = Math.sin(phi) * r + 10;
       starPos[i * 3 + 2] = Math.sin(theta) * Math.cos(phi) * r;
@@ -1499,7 +1811,7 @@ export class TruckSceneManager {
       new THREE.SphereGeometry(5.5, 18, 14),
       new THREE.MeshBasicMaterial({ color: 0xdbeafe, fog: false }),
     );
-    moonMesh.position.set(105, 128, 86);
+    moonMesh.position.set(155, 165, 130);
     this.routeGroup.add(moonMesh);
 
     // 2. Yard Floodlight Towers (max 4 PointLights: Start, Target Bay B, and up to 2 intermediate pads)
@@ -1779,7 +2091,7 @@ export class TruckSceneManager {
         cy,
         cz,
         pitch: 0.56,
-        distance: Math.max(46, Math.min(112, span * 0.94)),
+        distance: Math.max(46, Math.min(160, span * 0.94)),
       };
     }
 
@@ -1812,14 +2124,47 @@ export class TruckSceneManager {
     }
   }
 
+  public setMenuAutoOrbit(enabled: boolean): void {
+    this.menuAutoOrbit = enabled;
+    if (enabled) {
+      this.menuOrbitResumeAt = 0;
+    }
+  }
+
+  public resetMenuCamera(): void {
+    if (!this.menuMode || !this.state) return;
+    const m = this.getMenuFocusMetrics();
+    this.targetCamAzimuth = this.currentRoute.startPos.yaw - Math.PI * 0.68;
+    this.targetCamPitch = m.pitch;
+    this.targetCamDistance = m.distance;
+    this.menuOrbitResumeAt = 0;
+  }
+
   public setMenuMode(active: boolean): void {
     if (this.menuMode === active) return;
     this.menuMode = active;
     if (active) {
       this.cameraMode = 'iso';
       this.menuFocus = 'overview';
+      this.menuAutoOrbit = true;
+      this.menuOrbitResumeAt = 0;
       this.resetTruck();
+      this.pendingRandomRollOnPlay = this.weatherOverride?.type === 'random';
     } else {
+      if (this.weatherOverride?.type === 'random' && this.pendingRandomRollOnPlay) {
+        this.rolledRandomWeather = pickRandomWeatherConfig();
+        this.pendingRandomRollOnPlay = false;
+        const nextWeather = this.resolveWeatherConfig(this.currentRoute);
+        this.sessionConfig = {
+          ...this.sessionConfig,
+          weather: nextWeather,
+        };
+        this.weatherManager.reset(nextWeather);
+        const wState = this.weatherManager.getState();
+        this.surfaceUniforms.uWetness.value = wState.wetness;
+        this.surfaceUniforms.uSnowCover.value = wState.snowCover;
+        this.envDirector.apply(this.currentRoute, wState);
+      }
       this.syncMenuModelVisibility();
       this.clearAllInputs();
       this.lastTime = performance.now();
@@ -1854,6 +2199,9 @@ export class TruckSceneManager {
   }
 
   public rotateCameraBy(deltaRad: number): void {
+    if (this.menuMode) {
+      this.menuOrbitResumeAt = performance.now() + 4000;
+    }
     if (this.cameraMode === 'rear' && !this.menuMode && !this.editorActive) {
       this.spotterYawOffset += deltaRad;
     } else {
@@ -1862,8 +2210,17 @@ export class TruckSceneManager {
   }
 
   public zoomCameraBy(deltaDist: number): void {
-    const minDist = this.editorActive ? 14 : this.menuMode ? 8 : 18;
-    const maxDist = this.editorActive ? 130 : this.menuMode ? 130 : 62;
+    if (this.menuMode) {
+      this.menuOrbitResumeAt = performance.now() + 4000;
+    }
+    const minDist = this.editorActive
+      ? 14
+      : this.menuMode
+        ? this.menuFocus === 'map'
+          ? 20
+          : 5.5
+        : 18;
+    const maxDist = this.editorActive ? 185 : this.menuMode ? 185 : 64;
     this.targetCamDistance = Math.max(minDist, Math.min(maxDist, this.targetCamDistance + deltaDist));
   }
 
@@ -1983,25 +2340,34 @@ export class TruckSceneManager {
     return findRef(obsHits);
   }
 
+  private getEditorCoordLimit(): number {
+    return Math.max(150, (this.terrain?.size ?? 360) * 0.45 - 10);
+  }
+
+  private getEditorPanLimit(): number {
+    return Math.max(145, this.getEditorCoordLimit() - 4);
+  }
+
   private pickEditorTerrainXZ(clientX: number, clientY: number): { x: number; z: number } | null {
     this.updatePointerNdc(clientX, clientY);
     this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+    const limit = this.getEditorCoordLimit();
 
     if (this.terrainMesh) {
       const hits = this.raycaster.intersectObject(this.terrainMesh, false);
       if (hits.length > 0) {
         const pt = hits[0].point;
         return {
-          x: Math.max(-94, Math.min(94, Math.round(pt.x * 2) / 2)),
-          z: Math.max(-94, Math.min(94, Math.round(pt.z * 2) / 2)),
+          x: Math.max(-limit, Math.min(limit, Math.round(pt.x * 2) / 2)),
+          z: Math.max(-limit, Math.min(limit, Math.round(pt.z * 2) / 2)),
         };
       }
     }
     this.dragPlane.set(_vec3A.set(0, 1, 0), 0);
     if (this.raycaster.ray.intersectPlane(this.dragPlane, this.dragPlaneHit)) {
       return {
-        x: Math.max(-94, Math.min(94, Math.round(this.dragPlaneHit.x * 2) / 2)),
-        z: Math.max(-94, Math.min(94, Math.round(this.dragPlaneHit.z * 2) / 2)),
+        x: Math.max(-limit, Math.min(limit, Math.round(this.dragPlaneHit.x * 2) / 2)),
+        z: Math.max(-limit, Math.min(limit, Math.round(this.dragPlaneHit.z * 2) / 2)),
       };
     }
     return null;
@@ -2033,10 +2399,11 @@ export class TruckSceneManager {
     // Camera forward projected onto XZ is (-sin(az), -cos(az)); right is (cos(az), -sin(az))
     const sinA = Math.sin(this.camAzimuth);
     const cosA = Math.cos(this.camAzimuth);
+    const panLimit = this.getEditorPanLimit();
     const nextX = this.editorTargetPanOffset.x - dx * cosA * panScale - dy * sinA * panScale;
     const nextZ = this.editorTargetPanOffset.z + dx * sinA * panScale - dy * cosA * panScale;
-    this.editorTargetPanOffset.x = Math.max(-90, Math.min(90, nextX));
-    this.editorTargetPanOffset.z = Math.max(-90, Math.min(90, nextZ));
+    this.editorTargetPanOffset.x = Math.max(-panLimit, Math.min(panLimit, nextX));
+    this.editorTargetPanOffset.z = Math.max(-panLimit, Math.min(panLimit, nextZ));
   }
 
   private handlePointerDown = (e: PointerEvent): void => {
@@ -2191,8 +2558,9 @@ export class TruckSceneManager {
         this.updatePointerNdc(e.clientX, e.clientY);
         this.raycaster.setFromCamera(this.pointerNdc, this.camera);
         if (this.raycaster.ray.intersectPlane(this.dragPlane, this.dragPlaneHit)) {
-          const nx = Math.max(-94, Math.min(94, Math.round((this.dragPlaneHit.x + drag.offsetX) * 2) / 2));
-          const nz = Math.max(-94, Math.min(94, Math.round((this.dragPlaneHit.z + drag.offsetZ) * 2) / 2));
+          const limit = this.getEditorCoordLimit();
+          const nx = Math.max(-limit, Math.min(limit, Math.round((this.dragPlaneHit.x + drag.offsetX) * 2) / 2));
+          const nz = Math.max(-limit, Math.min(limit, Math.round((this.dragPlaneHit.z + drag.offsetZ) * 2) / 2));
           this.editorCallbacks?.onMoveItem(drag.target, nx, nz);
         }
       } else if (drag.mode === 'pan') {
@@ -2217,9 +2585,12 @@ export class TruckSceneManager {
       this.spotterYawOffset -= dx * 0.0075;
     } else {
       this.targetCamAzimuth -= dx * 0.0075;
+      if (this.menuMode) {
+        this.menuOrbitResumeAt = performance.now() + 4000;
+      }
     }
     this.targetCamPitch = Math.max(
-      this.menuMode ? 0.24 : 0.34,
+      this.menuMode ? 0.14 : 0.34,
       Math.min(1.18, this.targetCamPitch + dy * 0.0055),
     );
   };
@@ -2269,11 +2640,7 @@ export class TruckSceneManager {
 
   private handleResize = (): void => {
     if (!this.container) return;
-    const w = this.container.clientWidth;
-    const h = Math.max(1, this.container.clientHeight);
-    this.camera.aspect = w / h;
-    this.camera.updateProjectionMatrix();
-    this.renderer.setSize(w, h);
+    this.pipeline.applySize(true);
   };
 
   private handleContextLost = (e: Event): void => {
@@ -2315,6 +2682,18 @@ export class TruckSceneManager {
     };
   }
 
+  private getRigAxles(): { x: number; y: number; z: number }[] {
+    const s = this.state;
+    const axles = [
+      { x: s.tractorX, y: s.tractorY, z: s.tractorZ },
+      { x: s.trailerX, y: s.trailerY, z: s.trailerZ },
+    ];
+    if (s.hasSecondTrailer) {
+      axles.push({ x: s.trailer2X, y: s.trailer2Y, z: s.trailer2Z });
+    }
+    return axles;
+  }
+
   private tick = (): void => {
     if (this.disposed) return;
 
@@ -2322,6 +2701,15 @@ export class TruckSceneManager {
     const rawDt = (now - this.lastTime) / 1000;
     this.lastTime = now;
     const dt = Math.min(0.05, Math.max(0.001, rawDt));
+    this.worldTimeSec += dt;
+
+    const timeOfDay = this.isNightRoute() ? 'night' : 'day';
+    const weather = this.weatherManager.update(dt, timeOfDay);
+    this.surfaceUniforms.uWetness.value = weather.wetness;
+    this.surfaceUniforms.uSnowCover.value = weather.snowCover;
+    const env = this.envDirector.apply(this.currentRoute, weather);
+    const hasReefer = this.fleet.trailerId === 'reefer';
+    let physicsMs = 0;
 
     if (this.editorActive) {
       // Allow WASD/Arrows to pan & Q/E to orbit while in 3D Editor Mode
@@ -2339,21 +2727,34 @@ export class TruckSceneManager {
         const speed = 36 * dt;
         const sinA = Math.sin(this.camAzimuth);
         const cosA = Math.cos(this.camAzimuth);
+        const panLimit = this.getEditorPanLimit();
         this.editorTargetPanOffset.x = Math.max(
-          -90,
-          Math.min(90, this.editorTargetPanOffset.x + (panRight * cosA - panFwd * sinA) * speed),
+          -panLimit,
+          Math.min(panLimit, this.editorTargetPanOffset.x + (panRight * cosA - panFwd * sinA) * speed),
         );
         this.editorTargetPanOffset.z = Math.max(
-          -90,
-          Math.min(90, this.editorTargetPanOffset.z + (-panRight * sinA - panFwd * cosA) * speed),
+          -panLimit,
+          Math.min(panLimit, this.editorTargetPanOffset.z + (-panRight * sinA - panFwd * cosA) * speed),
         );
       }
 
-      this.audio.update(0, 0, false, dt);
+      this.audio.update(0, 0, false, dt, weather, false);
       this.updateCamera(dt);
-      this.renderer.render(this.scene, this.camera);
+      this.weatherParticles.update(
+        dt,
+        weather,
+        this.camLookTarget,
+        [],
+        0,
+        true,
+      );
+      this.pipeline.render(env, rawDt * 1000, this.camLookTarget, true);
     } else if (this.menuMode) {
-      if (!this.isDraggingCamera) {
+      if (
+        !this.isDraggingCamera &&
+        this.menuAutoOrbit &&
+        now >= this.menuOrbitResumeAt
+      ) {
         const orbitRate =
           this.menuFocus === 'tractor'
             ? 0.38
@@ -2364,25 +2765,36 @@ export class TruckSceneManager {
                 : 0.16;
         this.targetCamAzimuth += orbitRate * dt;
       }
-      this.audio.update(0, 0, false, dt);
+      this.audio.update(0, 0, false, dt, weather, hasReefer);
       this.syncTruckVisuals(dt);
       this.updateExhaust(dt, this.menuFocus === 'trailer' ? 0 : 0.32);
       this.updateDust(dt);
+      this.updateSpillDrops(dt);
       this.updateCamera(dt);
-      this.renderer.render(this.scene, this.camera);
+      this.weatherParticles.update(
+        dt,
+        weather,
+        this.camLookTarget,
+        this.getRigAxles(),
+        0,
+        true,
+      );
+      this.pipeline.render(env, rawDt * 1000, this.camLookTarget, false);
     } else {
       const prevImpacts = this.state.impacts;
       const input = this.gatherInput(dt);
 
       if (!this.completed) {
+        const pStart = performance.now();
         this.physics.step(
           this.state,
           input,
           this.terrain,
           this.currentRoute,
           dt,
-          this.isDoubleTrailer(),
+          weather,
         );
+        physicsMs = performance.now() - pStart;
         this.elapsedSec += dt;
       }
 
@@ -2391,26 +2803,103 @@ export class TruckSceneManager {
         this.audio.playImpact(this.state.lastImpactForce);
       }
 
+      const absSpeed = Math.abs(this.state.speed);
       this.audio.update(
-        Math.abs(this.state.speed),
+        absSpeed,
         this.state.engineLoad,
         this.state.gear === 'R',
         dt,
+        weather,
+        hasReefer,
       );
+
+      const buildup = this.buildupTracker.update(
+        weather,
+        this.state.isOffRoad,
+        absSpeed,
+        dt,
+      );
+      this.buildupUniforms.uMudLevel.value = buildup.mudLevel;
+      this.buildupUniforms.uSnowLevel.value = buildup.snowLevel;
+
+      const grip = computeGrip(weather);
+      const isSlipping =
+        (this.state.isBraking && absSpeed > 3.0) ||
+        Math.abs(this.state.yawRateTractor * this.state.speed) >
+          0.45 * TRUCK_SPECS.gravity * grip ||
+        (this.state.isOffRoad && absSpeed > 0.8);
+
+      if (isSlipping) {
+        const markAlpha = this.state.isOffRoad ? 0.55 : 0.42;
+        this.tireMarks.emitAxleMark(
+          'tractor',
+          this.state.tractorX,
+          this.state.tractorY,
+          this.state.tractorZ,
+          this.state.tractorYaw,
+          1.0,
+          0.22,
+          this.worldTimeSec,
+          markAlpha,
+          this.state.isOffRoad,
+        );
+        this.tireMarks.emitAxleMark(
+          'trailer',
+          this.state.trailerX,
+          this.state.trailerY,
+          this.state.trailerZ,
+          this.state.trailerYaw,
+          1.02,
+          0.22,
+          this.worldTimeSec,
+          markAlpha,
+          this.state.isOffRoad,
+        );
+        if (this.state.hasSecondTrailer) {
+          this.tireMarks.emitAxleMark(
+            'trailer2',
+            this.state.trailer2X,
+            this.state.trailer2Y,
+            this.state.trailer2Z,
+            this.state.trailer2Yaw,
+            1.02,
+            0.22,
+            this.worldTimeSec,
+            markAlpha,
+            this.state.isOffRoad,
+          );
+        }
+      } else {
+        this.tireMarks.clearPrev('tractor');
+        this.tireMarks.clearPrev('trailer');
+        this.tireMarks.clearPrev('trailer2');
+      }
+      this.tireMarks.update(this.worldTimeSec);
 
       this.syncTruckVisuals(dt);
       this.updateExhaust(dt);
       this.updateDust(dt);
+      this.updateSpillDrops(dt);
       this.updateTargetAlignment(dt);
       this.updateCamera(dt);
+      this.weatherParticles.update(
+        dt,
+        weather,
+        this.camLookTarget,
+        this.getRigAxles(),
+        absSpeed,
+        false,
+      );
 
-      this.renderer.render(this.scene, this.camera);
+      this.pipeline.render(env, rawDt * 1000, this.camLookTarget, false);
 
       if (now - this.lastTelemetryEmit > 38) {
         this.lastTelemetryEmit = now;
         this.emitTelemetry(false);
       }
     }
+
+    this.perfTracker.recordFrame(rawDt * 1000, physicsMs);
 
     if (this.isSoftwareGl) {
       this.afterDraw(this.tick);
@@ -2471,6 +2960,36 @@ export class TruckSceneManager {
       }
     }
 
+    // Open-top liquid cargo wave shader & rear sight-glass gauge
+    const liqVisual = this.trailerRefs.liquidRefs;
+    if (liqVisual) {
+      const visc = liqVisual.uniforms.uViscosity.value;
+      const sloshX = this.menuMode
+        ? Math.sin(this.worldTimeSec * (1.25 - visc * 0.45)) * 0.032 * (1 - visc * 0.35)
+        : s.liquidSloshX;
+      const sloshZ = this.menuMode
+        ? Math.cos(this.worldTimeSec * (0.95 - visc * 0.35)) * 0.024 * (1 - visc * 0.35)
+        : s.liquidSloshZ;
+      const fillLevel = this.menuMode ? 1 : s.liquidFillLevel;
+      const agitation = this.menuMode ? 0.28 * (1 - visc * 0.45) : s.liquidWaveAgitation;
+
+      liqVisual.uniforms.uSloshX.value = sloshX;
+      liqVisual.uniforms.uSloshZ.value = sloshZ;
+      liqVisual.uniforms.uFillHeight.value =
+        liqVisual.vatDepthM * liqVisual.initialFillRatio * fillLevel;
+      liqVisual.uniforms.uTime.value = this.worldTimeSec;
+      liqVisual.uniforms.uAgitation.value = agitation;
+
+      const gaugeScaleY = Math.max(0.05, liqVisual.vatDepthM * 0.82 * fillLevel);
+      liqVisual.gaugeFillMesh.scale.y = gaugeScaleY;
+      liqVisual.gaugeMat.emissiveIntensity =
+        !this.menuMode && s.liquidSpillRate > 0.02
+          ? 1.35
+          : fillLevel < 0.65
+            ? 1.05
+            : 0.75;
+    }
+
     // Brake & reverse lights
     const brakeGlow = s.isBraking ? 2.4 : 0.25;
     this.tractorRefs.brakeLights.emissiveIntensity = brakeGlow;
@@ -2522,20 +3041,20 @@ export class TruckSceneManager {
   private updateExhaust(dt: number, overrideLoad?: number): void {
     const load = overrideLoad ?? this.state.engineLoad;
     if (load > 0.25) {
-      this.exhaustSpawnTimer += dt * (4 + load * 10);
+      this.exhaustSpawnTimer += dt * (4 + load * 9);
       if (this.exhaustSpawnTimer >= 1) {
         this.exhaustSpawnTimer = 0;
         for (const tipLocal of this.tractorRefs.exhaustTips) {
           const free = this.exhaustPuffs.find((p) => p.life <= 0);
           if (!free) break;
           _vec3A.copy(tipLocal).applyMatrix4(this.tractorRefs.root.matrixWorld);
-          free.mesh.position.copy(_vec3A);
-          free.mesh.scale.setScalar(0.65);
-          free.mesh.visible = true;
-          free.vx = (Math.random() - 0.5) * 0.7;
-          free.vy = 1.6 + Math.random() * 0.9;
-          free.vz = (Math.random() - 0.5) * 0.7;
-          free.maxLife = 0.75 + Math.random() * 0.35;
+          free.sprite.position.copy(_vec3A);
+          free.sprite.scale.setScalar(0.3);
+          free.sprite.visible = true;
+          free.vx = (Math.random() - 0.5) * 0.5;
+          free.vy = 1.45 + Math.random() * 0.7;
+          free.vz = (Math.random() - 0.5) * 0.5;
+          free.maxLife = 0.65 + Math.random() * 0.3;
           free.life = free.maxLife;
         }
       }
@@ -2545,15 +3064,15 @@ export class TruckSceneManager {
       if (p.life <= 0) continue;
       p.life -= dt;
       if (p.life <= 0) {
-        p.mesh.visible = false;
+        p.sprite.visible = false;
         continue;
       }
-      p.mesh.position.x += p.vx * dt;
-      p.mesh.position.y += p.vy * dt;
-      p.mesh.position.z += p.vz * dt;
+      p.sprite.position.x += p.vx * dt;
+      p.sprite.position.y += p.vy * dt;
+      p.sprite.position.z += p.vz * dt;
       const prog = 1 - p.life / p.maxLife;
-      p.mesh.scale.setScalar(0.65 + prog * 2.1);
-      (p.mesh.material as THREE.MeshBasicMaterial).opacity = (1 - prog) * 0.28;
+      p.sprite.scale.setScalar(0.32 + prog * 0.75);
+      (p.sprite.material as THREE.SpriteMaterial).opacity = (1 - prog) * 0.2;
     }
   }
 
@@ -2574,17 +3093,17 @@ export class TruckSceneManager {
         for (const src of sources) {
           const free = this.dustPuffs.find((d) => d.life <= 0);
           if (!free) break;
-          free.mesh.position.set(
-            src.x + (Math.random() - 0.5) * 1.8,
-            src.y + 0.32,
-            src.z + (Math.random() - 0.5) * 1.8,
+          free.sprite.position.set(
+            src.x + (Math.random() - 0.5) * 1.6,
+            src.y + 0.28,
+            src.z + (Math.random() - 0.5) * 1.6,
           );
-          free.mesh.scale.setScalar(0.7);
-          free.mesh.visible = true;
-          free.vx = (Math.random() - 0.5) * 1.6;
-          free.vy = 0.8 + Math.random() * 0.9;
-          free.vz = (Math.random() - 0.5) * 1.6;
-          free.maxLife = 0.65 + Math.random() * 0.4;
+          free.sprite.scale.setScalar(0.45);
+          free.sprite.visible = true;
+          free.vx = (Math.random() - 0.5) * 1.4;
+          free.vy = 0.65 + Math.random() * 0.7;
+          free.vz = (Math.random() - 0.5) * 1.4;
+          free.maxLife = 0.6 + Math.random() * 0.35;
           free.life = free.maxLife;
         }
       }
@@ -2594,15 +3113,88 @@ export class TruckSceneManager {
       if (d.life <= 0) continue;
       d.life -= dt;
       if (d.life <= 0) {
-        d.mesh.visible = false;
+        d.sprite.visible = false;
         continue;
       }
-      d.mesh.position.x += d.vx * dt;
-      d.mesh.position.y += d.vy * dt;
-      d.mesh.position.z += d.vz * dt;
+      d.sprite.position.x += d.vx * dt;
+      d.sprite.position.y += d.vy * dt;
+      d.sprite.position.z += d.vz * dt;
       const prog = 1 - d.life / d.maxLife;
-      d.mesh.scale.setScalar(0.7 + prog * 2.6);
-      (d.mesh.material as THREE.MeshBasicMaterial).opacity = (1 - prog) * 0.36;
+      d.sprite.scale.setScalar(0.45 + prog * 1.15);
+      (d.sprite.material as THREE.SpriteMaterial).opacity = (1 - prog) * 0.25;
+    }
+  }
+
+  private updateSpillDrops(dt: number): void {
+    const s = this.state;
+    const liq = this.trailerRefs?.liquidRefs;
+    if (!this.menuMode && liq && s.hasLiquidCargo && s.liquidSpillRate > 0.02) {
+      this.trailerRefs.root.updateMatrixWorld();
+      this.spillSpawnTimer += dt * (10 + s.liquidSpillRate * 32);
+      while (this.spillSpawnTimer >= 1) {
+        this.spillSpawnTimer -= 1;
+        const free = this.spillDrops.find((p) => p.life <= 0);
+        if (!free) break;
+
+        const latRim = Math.abs(s.liquidSloshX) * liq.vatHalfWidthM;
+        const longRim = Math.abs(s.liquidSloshZ) * liq.vatHalfLengthM;
+        const spillLateral = latRim >= longRim * 0.7;
+
+        let lx = 0;
+        let lz = liq.tubCenterZ;
+        let outX = 0;
+        let outZ = 0;
+
+        if (spillLateral && Math.abs(s.liquidSloshX) > 0.01) {
+          const side = s.liquidSloshX >= 0 ? 1 : -1;
+          lx = side * (liq.vatHalfWidthM + 0.06);
+          lz = liq.tubCenterZ + (Math.random() - 0.5) * liq.vatHalfLengthM * 1.35;
+          outX = side * (1.15 + s.liquidSpillRate * 1.4);
+          outZ = (Math.random() - 0.5) * 0.7;
+        } else {
+          const end = s.liquidSloshZ >= 0 ? 1 : -1;
+          lz = liq.tubCenterZ + end * (liq.vatHalfLengthM + 0.04);
+          lx = (Math.random() - 0.5) * liq.vatHalfWidthM * 1.45;
+          outZ = end * (1.25 + s.liquidSpillRate * 1.5);
+          outX = (Math.random() - 0.5) * 0.75;
+        }
+
+        _vec3A
+          .set(lx, liq.vatFloorY + liq.vatDepthM + 0.05, lz)
+          .applyMatrix4(this.trailerRefs.root.matrixWorld);
+        free.sprite.position.copy(_vec3A);
+
+        const sinY = Math.sin(s.trailerYaw);
+        const cosY = Math.cos(s.trailerYaw);
+        free.vx = outX * cosY + outZ * sinY;
+        free.vz = -outX * sinY + outZ * cosY;
+        free.vy = 0.7 + Math.random() * 1.05;
+        free.maxLife = 0.58 + Math.random() * 0.25;
+        free.life = free.maxLife;
+        const mat = free.sprite.material as THREE.SpriteMaterial;
+        mat.color.setHex(liq.splashColorHex);
+        mat.opacity = 0.85;
+        free.sprite.scale.setScalar(0.24 + s.liquidSpillRate * 0.16);
+        free.sprite.visible = true;
+      }
+    } else {
+      this.spillSpawnTimer = 0;
+    }
+
+    for (const d of this.spillDrops) {
+      if (d.life <= 0) continue;
+      d.life -= dt;
+      if (d.life <= 0) {
+        d.sprite.visible = false;
+        continue;
+      }
+      d.vy -= 9.8 * dt;
+      d.sprite.position.x += d.vx * dt;
+      d.sprite.position.y += d.vy * dt;
+      d.sprite.position.z += d.vz * dt;
+      const prog = 1 - d.life / d.maxLife;
+      d.sprite.scale.setScalar(0.24 + prog * 0.34);
+      (d.sprite.material as THREE.SpriteMaterial).opacity = (1 - prog) * 0.75;
     }
   }
 
@@ -2703,7 +3295,6 @@ export class TruckSceneManager {
             route: this.currentRoute,
             state: this.state,
             elapsedSec: this.elapsedSec,
-            isDouble: this.isDoubleTrailer(),
             precisionPercent,
           });
           this.completed = true;
@@ -2781,9 +3372,9 @@ export class TruckSceneManager {
         const sinA = Math.sin(this.camAzimuth);
         focusX -= cosA * shift;
         focusZ += sinA * shift;
-      } else if (this.menuFocus !== 'overview') {
-        // On mobile, panel sits in bottom half -> keep 3D subject visible in upper half
-        focusY -= this.menuFocus === 'map' ? 6.0 : 1.6;
+      } else {
+        // On mobile portrait, panel sits in bottom ~45% -> keep 3D subject framed in upper viewport
+        focusY -= this.menuFocus === 'map' ? 6.0 : this.menuFocus === 'overview' ? 2.1 : 1.7;
       }
 
       this.camLookTarget.x = THREE.MathUtils.damp(this.camLookTarget.x, focusX, 7.5, dt);
@@ -2859,8 +3450,22 @@ export class TruckSceneManager {
           route: this.currentRoute,
           state: s,
           elapsedSec: this.elapsedSec,
-          isDouble: this.isDoubleTrailer(),
         });
+
+    const trailerSpec = TRAILER_SPECS[s.trailerId] ?? TRAILER_SPECS.box_van;
+    const cargo = CARGO_CATALOG[s.payloadClass] ?? CARGO_CATALOG.standard;
+    const payloadKg = effectivePayloadKg(trailerSpec, cargo);
+    const weather = this.weatherManager.getState();
+    const mods = computeModifiers(s);
+    const drsScale = this.pipeline.getDrsScale();
+    const perf = this.settings.showPerfOverlay
+      ? this.perfTracker.snapshot(
+          this.renderer,
+          this.pipeline.getQuality(),
+          drsScale,
+          this.isSoftwareGl,
+        )
+      : undefined;
 
     this.onTelemetry({
       speedKmh: Math.abs(s.speed) * 3.6,
@@ -2883,6 +3488,23 @@ export class TruckSceneManager {
       completed: this.completed,
       cameraAzimuthDeg: degAz,
       cameraMode: this.cameraMode,
+      payloadClass: s.payloadClass,
+      payloadKg,
+      cgHeightM: cargo.cgHeightM,
+      weatherType: weather.type,
+      weatherIntensity: weather.intensity,
+      gripFactor: computeGrip(weather),
+      windSpeedMs: weather.windSpeedMs,
+      cleanRunMultiplier: mods.cleanRunMultiplier,
+      cleanConditionsMet: mods.conditionsMet,
+      liquidName: trailerSpec.liquid?.liquidName,
+      liquidFillPercent: trailerSpec.liquid
+        ? Math.round(s.liquidFillLevel * 100)
+        : undefined,
+      liquidSpilling: trailerSpec.liquid ? s.liquidSpillRate > 0.02 : undefined,
+      liquidViscosity: trailerSpec.liquid?.viscosity,
+      drsScale,
+      perf,
       scoreBreakdown: this.completed ? this.lastScoreBreakdown : undefined,
     });
   }
@@ -2912,25 +3534,36 @@ export class TruckSceneManager {
       clearTimeout(this.pendingRebuildTimer);
       this.pendingRebuildTimer = null;
     }
-    if (this.tractorRefs) this.disposeObjectGroup(this.tractorRefs.root);
+    if (this.tractorRefs) {
+      this.disposeObjectGroup(this.tractorRefs.root, this.tractorRefs.decalTextures);
+    }
     if (this.trailerRefs) {
-      this.disposeObjectGroup(this.trailerRefs.root);
+      this.disposeObjectGroup(this.trailerRefs.root, this.trailerRefs.decalTextures);
       if (this.trailerRefs.secondRoot) {
-        this.disposeObjectGroup(this.trailerRefs.secondRoot);
+        this.disposeObjectGroup(
+          this.trailerRefs.secondRoot,
+          this.trailerRefs.secondDecalTextures,
+        );
       }
     }
     for (const p of this.exhaustPuffs) {
-      this.scene.remove(p.mesh);
-      p.mesh.geometry?.dispose();
-      (p.mesh.material as THREE.Material)?.dispose();
+      this.scene.remove(p.sprite);
+      (p.sprite.material as THREE.Material)?.dispose();
     }
     for (const d of this.dustPuffs) {
-      this.scene.remove(d.mesh);
-      d.mesh.geometry?.dispose();
-      (d.mesh.material as THREE.Material)?.dispose();
+      this.scene.remove(d.sprite);
+      (d.sprite.material as THREE.Material)?.dispose();
     }
+    for (const sp of this.spillDrops) {
+      this.scene.remove(sp.sprite);
+      (sp.sprite.material as THREE.Material)?.dispose();
+    }
+    this.smokeTex?.dispose();
+    this.smokeTex = null;
     this.clearEditorGroup();
     this.clearRouteGroup();
+    this.weatherParticles.dispose();
+    this.tireMarks.dispose();
     this.leftHeadlight.dispose();
     this.rightHeadlight.dispose();
     this.scene.remove(this.leftHeadlight);
@@ -2939,9 +3572,6 @@ export class TruckSceneManager {
     this.scene.remove(this.rightHeadlight.target);
     this.textures.dispose();
     this.audio.dispose();
-    this.renderer.dispose();
-    if (dom.parentElement === this.container) {
-      this.container.removeChild(dom);
-    }
+    this.pipeline.dispose();
   }
 }

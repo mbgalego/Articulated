@@ -1,26 +1,73 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Camera,
+  ChevronDown,
   Home,
-  MapPin,
+  Lock,
+  Map,
+  Menu,
+  Package,
   Pencil,
   Plus,
+  RotateCcw,
+  Sliders,
   Star,
   Trash2,
   Truck,
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { TRACTOR_CATALOG, TRAILER_CATALOG } from '../game/models';
+import { WEATHER_PRESETS } from '../game/environment';
+import {
+  CONVOY_PRESETS,
+  describeUnlockRule,
+  evaluateUnlock,
+  getLiveryById,
+  isUnlockRuleMet,
+  LIVERY_CATALOG,
+} from '../game/liveries';
+import {
+  CARGO_CATALOG,
+  TRACTOR_CATALOG,
+  TRAILER_CATALOG,
+} from '../game/rigSpecs';
 import {
   ControlInput,
+  ConvoySkinSet,
   FleetSelection,
+  GameSettings,
   HudTelemetry,
+  LiverySelection,
   RouteDef,
   RouteRecord,
 } from '../game/types';
 
 const MAX_WHEEL_DEG = 900; // 2.5 full turns each side
+
+type PlayAreaFilter = 'all' | 'port' | 'quarry' | 'alpine' | 'terminal' | 'night';
+
+const PLAY_AREA_FILTERS: { id: PlayAreaFilter; label: string }[] = [
+  { id: 'all', label: 'All Areas' },
+  { id: 'port', label: 'Port' },
+  { id: 'quarry', label: 'Quarry' },
+  { id: 'alpine', label: 'Alpine' },
+  { id: 'terminal', label: 'Terminal' },
+  { id: 'night', label: 'Night' },
+];
+
+function matchesPlayArea(r: RouteDef, filter: PlayAreaFilter): boolean {
+  if (filter === 'all') return true;
+  if (filter === 'port') return r.environmentTint === 'coastal' || r.environmentTint === 'night_port';
+  if (filter === 'quarry') return r.environmentTint === 'quarry';
+  if (filter === 'alpine') return r.environmentTint === 'alpine' || r.environmentTint === 'ridge' || r.environmentTint === 'night_mountain';
+  if (filter === 'terminal') return r.environmentTint === 'terminal';
+  if (filter === 'night') return r.environmentTint === 'night_port' || r.environmentTint === 'night_mountain';
+  return true;
+}
+
+function hexToCss(hex: number): string {
+  return `#${hex.toString(16).padStart(6, '0')}`;
+}
 
 interface GameHUDProps {
   route: RouteDef;
@@ -29,6 +76,9 @@ interface GameHUDProps {
   fleet: FleetSelection;
   telemetry: HudTelemetry;
   records: Record<string, RouteRecord>;
+  settings: GameSettings;
+  liverySelection: LiverySelection;
+  customConvoys: ConvoySkinSet[];
   audioEnabled: boolean;
   onToggleAudio: () => void;
   showRouteMenu: boolean;
@@ -40,6 +90,11 @@ interface GameHUDProps {
   onCreateCustomRoute: () => void;
   onEditRoute: (route: RouteDef) => void;
   onDeleteCustomRoute: (routeId: string) => void;
+  onOpenTripSetup: () => void;
+  onOpenSettings: () => void;
+  onChangeLivery: (next: LiverySelection) => void;
+  onSaveConvoy: (name: string) => void;
+  onDeleteConvoy: (id: string) => void;
   onRestart: () => void;
   onReturnToMenu: () => void;
   onToggleCameraMode: () => void;
@@ -60,6 +115,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   fleet,
   telemetry,
   records,
+  settings,
+  liverySelection,
+  customConvoys,
   audioEnabled,
   onToggleAudio,
   showRouteMenu,
@@ -71,6 +129,11 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onCreateCustomRoute,
   onEditRoute,
   onDeleteCustomRoute,
+  onOpenTripSetup,
+  onOpenSettings,
+  onChangeLivery,
+  onSaveConvoy,
+  onDeleteConvoy,
   onRestart,
   onReturnToMenu,
   onToggleCameraMode,
@@ -89,6 +152,12 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   const [draggingWheel, setDraggingWheel] = useState(false);
   const [wheelDeg, setWheelDeg] = useState(0);
   const [pedalActive, setPedalActive] = useState<'brake' | 'gas' | null>(null);
+  const [fleetTab, setFleetTab] = useState<'rig' | 'livery' | 'convoy'>('rig');
+  const [playAreaFilter, setPlayAreaFilter] = useState<PlayAreaFilter>('all');
+  const [convoyName, setConvoyName] = useState('');
+  const [showMoreMenu, setShowMoreMenu] = useState(false);
+
+  const filteredRoutes = routes.filter((r) => matchesPlayArea(r, playAreaFilter));
 
   const forceResetWheel = () => {
     const hadDrag = dragStateRef.current !== null;
@@ -126,6 +195,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
   useEffect(() => {
     if (telemetry.completed || showRouteMenu || showFleetMenu) {
+      setShowMoreMenu(false);
       forceResetWheel();
       setPedalActive(null);
       onVirtualInput({
@@ -365,85 +435,50 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
   return (
     <div className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between p-3 sm:p-5">
-      {/* Ultra-Simple Compact Top HUD */}
-      <div className="flex flex-col items-center">
-        <div className="pointer-events-auto w-full max-w-5xl rounded-xl border border-white/12 bg-[#0f131a]/92 px-3.5 py-2 shadow-lg">
-          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5">
-            {/* Left: Menu, Route & Compact Stats */}
-            <div className="flex flex-wrap items-center gap-2">
+      {/* Compact Top HUD (2-line mobile friendly + Dropdown Menu) */}
+      <div className="relative flex flex-col items-center">
+        <div className="pointer-events-auto relative z-30 w-full max-w-4xl rounded-xl border border-white/12 bg-[#0f131a]/92 px-2.5 py-1.5 shadow-lg sm:px-3.5 sm:py-2">
+          {/* Primary Row: Home + Route Title | Live Speed/Angle + Camera + Reset + Menu Dropdown */}
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2">
               <button
                 type="button"
                 title="Title Menu"
                 onClick={onReturnToMenu}
-                className="flex h-7 w-7 items-center justify-center rounded-md border border-white/14 bg-white/6 text-slate-200 hover:bg-white/14 cursor-pointer"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/14 bg-white/6 text-slate-200 hover:bg-white/14 cursor-pointer"
               >
                 <Home className="h-3.5 w-3.5" />
               </button>
-              <h1 className="font-display text-base font-bold tracking-wide text-slate-100 whitespace-nowrap">
+              <h1 className="truncate font-display text-sm font-bold tracking-wide text-slate-100 sm:text-base">
                 {route.name}
               </h1>
-              <button
-                type="button"
-                onClick={onToggleRouteMenu}
-                className="rounded-md border border-white/15 bg-white/8 px-2 py-0.5 text-xs font-medium text-amber-300 hover:bg-white/15 whitespace-nowrap cursor-pointer"
-              >
-                {showRouteMenu ? 'Close' : `Routes (${routes.length})`}
-              </button>
-              <button
-                type="button"
-                onClick={onToggleFleetMenu}
-                className={`flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-medium whitespace-nowrap cursor-pointer ${
-                  showFleetMenu
-                    ? 'border-amber-400/70 bg-amber-500/20 text-amber-300'
-                    : 'border-white/15 bg-white/8 text-slate-200 hover:bg-white/15'
-                }`}
-              >
-                <Truck className="h-3 w-3" />
-                <span>Fleet</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onEditRoute(route)}
-                className="flex items-center gap-1 rounded-md border border-white/15 bg-white/8 px-2 py-0.5 text-xs font-medium text-slate-200 hover:bg-white/15 whitespace-nowrap cursor-pointer"
-              >
-                <Pencil className="h-3 w-3" />
-                <span>Editor</span>
-              </button>
-              <span className="font-mono-tabular text-xs text-slate-300 whitespace-nowrap">
-                {formatTime(telemetry.elapsedSec)} · {telemetry.impacts}h ·{' '}
-                {Math.round(telemetry.distanceToTarget)}m ·{' '}
-                <span className="font-semibold text-amber-300">
-                  {telemetry.liveScore} pts
-                </span>
-              </span>
             </div>
 
-            {/* Right: Off-road alert, Speed, Grade, Kingpin & Utility Buttons */}
-            <div className="flex items-center gap-2.5">
-              {telemetry.isOffRoad && (
+            <div className="flex shrink-0 items-center gap-2 sm:gap-2.5">
+              {telemetry.isOffRoad ? (
                 <span className="font-mono-tabular text-xs font-semibold text-red-400 whitespace-nowrap">
-                  Off-Road -18/s
+                  Off-Road
+                </span>
+              ) : (
+                <span
+                  className={`hidden sm:inline font-mono-tabular text-xs font-semibold whitespace-nowrap ${
+                    gradeAbs < 1.2
+                      ? 'text-slate-400'
+                      : telemetry.gradePercent > 0
+                        ? 'text-amber-300'
+                        : 'text-sky-300'
+                  }`}
+                >
+                  {telemetry.gradePercent >= 0 ? '+' : ''}
+                  {telemetry.gradePercent.toFixed(0)}%
                 </span>
               )}
 
-              <span className="font-mono-tabular text-sm font-bold text-slate-100 whitespace-nowrap">
-                {Math.round(telemetry.speedKmh)}{' '}
-                <span className="text-[11px] font-normal text-slate-400">
+              <span className="font-mono-tabular text-xs font-bold text-slate-100 whitespace-nowrap sm:text-sm">
+                {Math.round(telemetry.speedKmh)}
+                <span className="ml-0.5 text-[10px] font-normal text-slate-400 sm:text-[11px]">
                   km/h
                 </span>
-              </span>
-
-              <span
-                className={`font-mono-tabular text-xs font-semibold whitespace-nowrap ${
-                  gradeAbs < 1.2
-                    ? 'text-slate-400'
-                    : telemetry.gradePercent > 0
-                      ? 'text-amber-300'
-                      : 'text-sky-300'
-                }`}
-              >
-                {telemetry.gradePercent >= 0 ? '+' : ''}
-                {telemetry.gradePercent.toFixed(0)}%
               </span>
 
               <span
@@ -465,47 +500,121 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   type="button"
                   title="Switch Camera (V)"
                   onClick={onToggleCameraMode}
-                  className={`flex h-7 items-center gap-1 rounded-md border px-2 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`flex h-8 items-center gap-1 rounded-lg border px-2 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
                     telemetry.cameraMode === 'rear'
                       ? 'border-sky-400/70 bg-sky-500/20 text-sky-300'
                       : 'border-white/12 bg-white/5 text-slate-200 hover:bg-white/12'
                   }`}
                 >
-                  <Camera className="h-3 w-3" />
-                  <span>{telemetry.cameraMode === 'rear' ? 'Rear' : 'Iso'}</span>
+                  <Camera className="h-3.5 w-3.5" />
+                  <span className="hidden xs:inline sm:inline">
+                    {telemetry.cameraMode === 'rear' ? 'Rear' : 'Iso'}
+                  </span>
                 </button>
-                <button
-                  type="button"
-                  title={audioEnabled ? 'Mute Audio' : 'Enable Audio'}
-                  onClick={onToggleAudio}
-                  className={`flex h-7 w-7 items-center justify-center rounded-md border transition-colors cursor-pointer ${
-                    audioEnabled
-                      ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-300'
-                      : 'border-white/12 bg-white/5 text-slate-300 hover:bg-white/12'
-                  }`}
-                >
-                  {audioEnabled ? (
-                    <Volume2 className="h-3.5 w-3.5" />
-                  ) : (
-                    <VolumeX className="h-3.5 w-3.5" />
-                  )}
-                </button>
+
                 <button
                   type="button"
                   title="Restart (R)"
                   onClick={handleRestartClick}
-                  className="flex h-7 items-center gap-1 rounded-md border border-white/12 bg-white/5 px-2 text-xs font-medium text-slate-200 hover:bg-white/12 cursor-pointer"
+                  className="flex h-8 items-center gap-1 rounded-lg border border-white/12 bg-white/5 px-2 text-xs font-medium text-slate-200 hover:bg-white/12 cursor-pointer"
                 >
-                  <MapPin className="h-3 w-3" />
-                  <span>Reset</span>
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Reset</span>
+                </button>
+
+                <button
+                  type="button"
+                  title="Options Menu"
+                  aria-expanded={showMoreMenu}
+                  onClick={() => setShowMoreMenu((prev) => !prev)}
+                  className={`flex h-8 items-center gap-1 rounded-lg border px-2 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    showMoreMenu || showRouteMenu || showFleetMenu
+                      ? 'border-amber-400/70 bg-amber-500/20 text-amber-300'
+                      : 'border-white/14 bg-white/8 text-slate-100 hover:bg-white/15'
+                  }`}
+                >
+                  <Menu className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Menu</span>
+                  <ChevronDown
+                    className={`h-3 w-3 transition-transform ${showMoreMenu ? 'rotate-180' : ''}`}
+                  />
                 </button>
               </div>
             </div>
           </div>
 
+          {/* Single Compact Telemetry Strip */}
+          <div className="mt-1 flex items-center justify-between gap-2 border-t border-white/8 pt-1 font-mono-tabular text-[11px] text-slate-400">
+            <div className="min-w-0 truncate">
+              <span className="text-slate-200">{formatTime(telemetry.elapsedSec)}</span>
+              <span aria-hidden="true"> · </span>
+              <span>{telemetry.impacts}h</span>
+              <span aria-hidden="true"> · </span>
+              <span>{Math.round(telemetry.distanceToTarget)}m</span>
+              <span aria-hidden="true"> · </span>
+              <span className="font-semibold text-amber-300">
+                {telemetry.liveScore} pts
+              </span>
+              {telemetry.cleanRunMultiplier > 1 && (
+                <span className="hidden sm:inline text-emerald-400">
+                  {' '}
+                  · Clean ×{telemetry.cleanRunMultiplier.toFixed(2)}
+                </span>
+              )}
+              <span aria-hidden="true"> · </span>
+              <span className="text-slate-300">
+                {CARGO_CATALOG[telemetry.payloadClass].shortLabel}
+              </span>
+              {telemetry.liquidFillPercent !== undefined && (
+                <span
+                  className={
+                    telemetry.liquidSpilling || telemetry.liquidFillPercent < 60
+                      ? 'text-red-300'
+                      : telemetry.liquidFillPercent < 88
+                        ? 'text-amber-300'
+                        : 'text-sky-300'
+                  }
+                >
+                  {' '}
+                  · {telemetry.liquidName} {telemetry.liquidFillPercent}%
+                  {telemetry.liquidSpilling ? ' (Spilling)' : ''}
+                </span>
+              )}
+              {telemetry.cgHeightM > 2.5 && (
+                <span className="text-amber-300"> · High CG</span>
+              )}
+              <span aria-hidden="true"> · </span>
+              <span>
+                {WEATHER_PRESETS[telemetry.weatherType].name} {Math.round(telemetry.gripFactor * 100)}%
+              </span>
+              {telemetry.windSpeedMs >= 5 && (
+                <span className="hidden md:inline">
+                  {' '}
+                  · Wind {telemetry.windSpeedMs.toFixed(0)} m/s
+                </span>
+              )}
+              {settings.showDrsBadge && (
+                <span className="hidden sm:inline text-amber-300">
+                  {' '}
+                  · DRS {Math.round(telemetry.drsScale * 100)}%
+                </span>
+              )}
+            </div>
+
+            {settings.showPerfOverlay && telemetry.perf && (
+              <div className="hidden sm:flex shrink-0 items-center gap-x-1.5 text-[11px] text-slate-300">
+                <span>{telemetry.perf.emaFrameMs}ms</span>
+                <span aria-hidden="true">·</span>
+                <span>DC {telemetry.perf.drawCalls}</span>
+                <span aria-hidden="true">·</span>
+                <span className="uppercase">{telemetry.perf.quality}</span>
+              </div>
+            )}
+          </div>
+
           {(telemetry.positionAligned || telemetry.alignmentProgress > 0) &&
             !telemetry.completed && (
-              <div className="mt-2 border-t border-white/10 pt-1.5">
+              <div className="mt-1.5 border-t border-white/10 pt-1">
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-medium text-slate-200">
                     {telemetry.positionAligned && telemetry.angleAligned
@@ -527,14 +636,130 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               </div>
             )}
         </div>
+
+        {/* Click-outside dismissal & Anchored Dropdown Menu */}
+        {showMoreMenu && (
+          <>
+            <div
+              className="pointer-events-auto fixed inset-0 z-20"
+              onClick={() => setShowMoreMenu(false)}
+              aria-hidden="true"
+            />
+            <div className="pointer-events-auto absolute right-0 top-full z-30 mt-1.5 w-64 rounded-xl border border-white/14 bg-[#0f131a]/98 p-1.5 shadow-2xl">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowMoreMenu(false);
+                  onToggleRouteMenu();
+                }}
+                className="flex min-h-[40px] w-full items-center justify-between rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-100 hover:bg-white/10 cursor-pointer"
+              >
+                <span className="flex items-center gap-2.5">
+                  <Map className="h-4 w-4 text-amber-400" />
+                  <span>Routes</span>
+                </span>
+                <span className="font-mono-tabular text-[11px] text-slate-400">
+                  {routes.length}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowMoreMenu(false);
+                  onToggleFleetMenu();
+                }}
+                className="flex min-h-[40px] w-full items-center justify-between rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-100 hover:bg-white/10 cursor-pointer"
+              >
+                <span className="flex items-center gap-2.5">
+                  <Truck className="h-4 w-4 text-sky-400" />
+                  <span>Fleet &amp; Skins</span>
+                </span>
+                <span className="text-[11px] text-slate-400">Rig / Paint</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowMoreMenu(false);
+                  onOpenTripSetup();
+                }}
+                className="flex min-h-[40px] w-full items-center justify-between rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-100 hover:bg-white/10 cursor-pointer"
+              >
+                <span className="flex items-center gap-2.5">
+                  <Package className="h-4 w-4 text-amber-400" />
+                  <span>Cargo &amp; Weather</span>
+                </span>
+                <span className="text-[11px] text-slate-400">
+                  {CARGO_CATALOG[telemetry.payloadClass].shortLabel}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowMoreMenu(false);
+                  onEditRoute(route);
+                }}
+                className="flex min-h-[40px] w-full items-center justify-between rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-100 hover:bg-white/10 cursor-pointer"
+              >
+                <span className="flex items-center gap-2.5">
+                  <Pencil className="h-4 w-4 text-slate-300" />
+                  <span>Level Editor</span>
+                </span>
+              </button>
+
+              <div className="my-1 border-t border-white/10" />
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowMoreMenu(false);
+                  onOpenSettings();
+                }}
+                className="flex min-h-[40px] w-full items-center justify-between rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-100 hover:bg-white/10 cursor-pointer"
+              >
+                <span className="flex items-center gap-2.5">
+                  <Sliders className="h-4 w-4 text-slate-300" />
+                  <span>Graphics &amp; Settings</span>
+                </span>
+                <span className="font-mono-tabular text-[11px] uppercase text-slate-400">
+                  {settings.quality}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onToggleAudio()}
+                className="flex min-h-[40px] w-full items-center justify-between rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-100 hover:bg-white/10 cursor-pointer"
+              >
+                <span className="flex items-center gap-2.5">
+                  {audioEnabled ? (
+                    <Volume2 className="h-4 w-4 text-emerald-400" />
+                  ) : (
+                    <VolumeX className="h-4 w-4 text-slate-400" />
+                  )}
+                  <span>Audio</span>
+                </span>
+                <span
+                  className={`text-[11px] font-medium ${
+                    audioEnabled ? 'text-emerald-400' : 'text-slate-400'
+                  }`}
+                >
+                  {audioEnabled ? 'On' : 'Muted'}
+                </span>
+              </button>
+            </div>
+          </>
+        )}
       </div>
 
       {/* Route Selection Overlay */}
       {showRouteMenu && (
         <div className="pointer-events-auto absolute left-4 top-20 z-20 w-[min(460px,calc(100vw-2rem))] rounded-xl border border-white/14 bg-[#0f131a]/96 p-4 shadow-2xl">
-          <div className="mb-3 flex items-center justify-between">
+          <div className="mb-2.5 flex items-center justify-between">
             <h2 className="font-display text-base font-bold tracking-wide text-slate-100">
-              Routes
+              Play Areas &amp; Routes ({filteredRoutes.length})
             </h2>
             <button
               type="button"
@@ -545,8 +770,28 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               <span>Create Level</span>
             </button>
           </div>
-          <div className="max-h-[60vh] space-y-2 overflow-y-auto pr-1">
-            {routes.map((r, i) => {
+          <div className="mb-2.5 grid grid-cols-3 gap-1 rounded-lg bg-[#090c12] p-1">
+            {PLAY_AREA_FILTERS.map((area) => {
+              const active = playAreaFilter === area.id;
+              return (
+                <button
+                  key={area.id}
+                  type="button"
+                  onClick={() => setPlayAreaFilter(area.id)}
+                  className={`rounded-md px-2 py-1 text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                    active
+                      ? 'bg-amber-500 text-slate-950'
+                      : 'text-slate-300 hover:bg-white/6 hover:text-slate-100'
+                  }`}
+                >
+                  {area.label}
+                </button>
+              );
+            })}
+          </div>
+          <div className="max-h-[55vh] space-y-2 overflow-y-auto pr-1">
+            {filteredRoutes.map((r) => {
+              const i = routes.findIndex((item) => item.id === r.id);
               const active = r.id === route.id;
               const rec = records[r.id];
               const isCustom = customRouteIds.has(r.id);
@@ -624,10 +869,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
       {/* Fleet / Rig Garage Overlay */}
       {showFleetMenu && (
-        <div className="pointer-events-auto absolute left-4 top-20 z-20 w-[min(440px,calc(100vw-2rem))] rounded-xl border border-white/14 bg-[#0f131a]/96 p-4 shadow-2xl">
+        <div className="pointer-events-auto absolute left-4 top-24 z-20 w-[min(440px,calc(100vw-2rem))] rounded-xl border border-white/14 bg-[#0f131a]/96 p-4 shadow-2xl">
           <div className="mb-3 flex items-center justify-between">
             <h2 className="font-display text-base font-bold tracking-wide text-slate-100">
-              Fleet &amp; Trailers
+              Fleet &amp; Skins
             </h2>
             <button
               type="button"
@@ -638,80 +883,283 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             </button>
           </div>
 
-          <div className="max-h-[62vh] space-y-4 overflow-y-auto pr-1">
-            <div>
-              <div className="mb-1.5 text-xs font-semibold uppercase tracking-wider text-slate-400">
-                Tractors
-              </div>
-              <div className="space-y-1.5">
-                {TRACTOR_CATALOG.map((t) => {
-                  const selected = fleet.tractorId === t.id;
-                  return (
-                    <button
-                      key={t.id}
-                      type="button"
-                      onClick={() => onSelectFleet({ ...fleet, tractorId: t.id })}
-                      className={`w-full rounded-lg border p-2.5 text-left transition-colors cursor-pointer ${
-                        selected
-                          ? 'border-amber-500/75 bg-amber-500/15'
-                          : 'border-white/10 bg-white/4 hover:bg-white/8'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="text-sm font-semibold text-slate-100">
-                          {t.name}
-                        </span>
-                        {selected && (
-                          <span className="text-xs font-semibold text-amber-300">
-                            Active
-                          </span>
-                        )}
-                      </div>
-                      <div className="mt-0.5 text-xs text-slate-400">
-                        {t.subtitle}
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+          <div className="mb-3 grid grid-cols-3 gap-1 rounded-lg bg-[#090c12] p-1">
+            <button
+              type="button"
+              onClick={() => setFleetTab('rig')}
+              className={`rounded-md py-1 text-xs font-semibold cursor-pointer ${
+                fleetTab === 'rig'
+                  ? 'bg-amber-500 text-slate-950'
+                  : 'text-slate-300 hover:text-slate-100'
+              }`}
+            >
+              Rig &amp; Trailers
+            </button>
+            <button
+              type="button"
+              onClick={() => setFleetTab('livery')}
+              className={`rounded-md py-1 text-xs font-semibold cursor-pointer ${
+                fleetTab === 'livery'
+                  ? 'bg-amber-500 text-slate-950'
+                  : 'text-slate-300 hover:text-slate-100'
+              }`}
+            >
+              Liveries
+            </button>
+            <button
+              type="button"
+              onClick={() => setFleetTab('convoy')}
+              className={`rounded-md py-1 text-xs font-semibold cursor-pointer ${
+                fleetTab === 'convoy'
+                  ? 'bg-amber-500 text-slate-950'
+                  : 'text-slate-300 hover:text-slate-100'
+              }`}
+            >
+              Convoy
+            </button>
+          </div>
 
-            <div>
-              <div className="mb-1.5 text-xs font-semibold uppercase tracking-wider text-slate-400">
-                Trailers
-              </div>
-              <div className="space-y-1.5">
-                {TRAILER_CATALOG.map((tr) => {
-                  const selected = fleet.trailerId === tr.id;
+          <div className="max-h-[58vh] space-y-4 overflow-y-auto pr-1">
+            {fleetTab === 'rig' && (
+              <>
+                <div>
+                  <div className="mb-1.5 text-xs font-semibold uppercase tracking-wider text-slate-400">
+                    Tractors
+                  </div>
+                  <div className="space-y-1.5">
+                    {TRACTOR_CATALOG.map((t) => {
+                      const selected = fleet.tractorId === t.id;
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => onSelectFleet({ ...fleet, tractorId: t.id })}
+                          className={`w-full rounded-lg border p-2.5 text-left transition-colors cursor-pointer ${
+                            selected
+                              ? 'border-amber-500/75 bg-amber-500/15'
+                              : 'border-white/10 bg-white/4 hover:bg-white/8'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between">
+                            <span className="text-sm font-semibold text-slate-100">
+                              {t.name}
+                            </span>
+                            {selected && (
+                              <span className="text-xs font-semibold text-amber-300">
+                                Active
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-0.5 text-xs text-slate-400">
+                            {t.subtitle}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="mb-1.5 text-xs font-semibold uppercase tracking-wider text-slate-400">
+                    Trailers
+                  </div>
+                  <div className="space-y-1.5">
+                    {TRAILER_CATALOG.map((tr) => {
+                      const selected = fleet.trailerId === tr.id;
+                      return (
+                        <button
+                          key={tr.id}
+                          type="button"
+                          onClick={() => onSelectFleet({ ...fleet, trailerId: tr.id })}
+                          className={`w-full rounded-lg border p-2.5 text-left transition-colors cursor-pointer ${
+                            selected
+                              ? 'border-amber-500/75 bg-amber-500/15'
+                              : 'border-white/10 bg-white/4 hover:bg-white/8'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between">
+                            <span className="text-sm font-semibold text-slate-100">
+                              {tr.name}
+                            </span>
+                            {selected && (
+                              <span className="text-xs font-semibold text-amber-300">
+                                Active
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-0.5 text-xs text-slate-400">
+                            {tr.subtitle}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </>
+            )}
+
+            {fleetTab === 'livery' && (
+              <div className="space-y-3">
+                <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                  Tractor &amp; Trailer Paint
+                </div>
+                {LIVERY_CATALOG.map((liv) => {
+                  const unlocked = evaluateUnlock(liv, records);
+                  const isTr = liverySelection.tractorLiveryId === liv.id;
+                  const isTl = liverySelection.trailerLiveryId === liv.id;
                   return (
-                    <button
-                      key={tr.id}
-                      type="button"
-                      onClick={() => onSelectFleet({ ...fleet, trailerId: tr.id })}
-                      className={`w-full rounded-lg border p-2.5 text-left transition-colors cursor-pointer ${
-                        selected
-                          ? 'border-amber-500/75 bg-amber-500/15'
-                          : 'border-white/10 bg-white/4 hover:bg-white/8'
+                    <div
+                      key={liv.id}
+                      className={`flex items-center justify-between gap-2 rounded-lg border p-2.5 ${
+                        !unlocked
+                          ? 'border-white/6 bg-white/2 opacity-55'
+                          : 'border-white/10 bg-white/4'
                       }`}
                     >
-                      <div className="flex items-center justify-between">
-                        <span className="text-sm font-semibold text-slate-100">
-                          {tr.name}
-                        </span>
-                        {selected && (
-                          <span className="text-xs font-semibold text-amber-300">
-                            Active
-                          </span>
-                        )}
+                      <div className="flex items-center gap-2.5">
+                        <span
+                          className="h-6 w-6 shrink-0 rounded border border-white/20"
+                          style={{
+                            background: `linear-gradient(135deg, ${hexToCss(liv.baseColor)} 65%, ${hexToCss(liv.accentColor)} 65%)`,
+                          }}
+                        />
+                        <div>
+                          <div className="text-xs font-semibold text-slate-100">
+                            {liv.name}
+                          </div>
+                          <div className="text-[11px] text-slate-400">
+                            {unlocked ? liv.subtitle : describeUnlockRule(liv.unlock)}
+                          </div>
+                        </div>
                       </div>
-                      <div className="mt-0.5 text-xs text-slate-400">
-                        {tr.subtitle}
-                      </div>
-                    </button>
+                      {!unlocked ? (
+                        <Lock className="h-3.5 w-3.5 text-slate-400" />
+                      ) : (
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onChangeLivery({
+                                ...liverySelection,
+                                tractorLiveryId: liv.id,
+                              })
+                            }
+                            className={`rounded px-2 py-1 text-[11px] font-semibold cursor-pointer ${
+                              isTr
+                                ? 'bg-amber-500 text-slate-950'
+                                : 'bg-white/8 text-slate-200 hover:bg-white/15'
+                            }`}
+                          >
+                            Cab
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onChangeLivery({
+                                ...liverySelection,
+                                trailerLiveryId: liv.id,
+                              })
+                            }
+                            className={`rounded px-2 py-1 text-[11px] font-semibold cursor-pointer ${
+                              isTl
+                                ? 'bg-sky-500 text-slate-950'
+                                : 'bg-white/8 text-slate-200 hover:bg-white/15'
+                            }`}
+                          >
+                            Trailer
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   );
                 })}
               </div>
-            </div>
+            )}
+
+            {fleetTab === 'convoy' && (
+              <div className="space-y-2.5">
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={convoyName}
+                    onChange={(e) => setConvoyName(e.target.value)}
+                    placeholder="Save current convoy name"
+                    className="flex-1 rounded-lg border border-white/12 bg-[#090c11] px-2.5 py-1.5 text-xs text-slate-100 outline-none focus:border-amber-400"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSaveConvoy(convoyName.trim() || 'My Convoy');
+                      setConvoyName('');
+                    }}
+                    className="rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-amber-400 cursor-pointer"
+                  >
+                    Save
+                  </button>
+                </div>
+
+                {[...CONVOY_PRESETS, ...customConvoys].map((c) => {
+                  const unlocked = isUnlockRuleMet(c.unlock, records);
+                  const trLiv = getLiveryById(c.tractorLiveryId);
+                  const tlLiv = getLiveryById(c.trailerLiveryId);
+                  return (
+                    <div
+                      key={c.id}
+                      className={`flex items-center justify-between gap-2 rounded-lg border p-2.5 ${
+                        !unlocked
+                          ? 'border-white/6 bg-white/2 opacity-55'
+                          : 'border-white/10 bg-white/4 hover:bg-white/8'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        disabled={!unlocked}
+                        onClick={() =>
+                          onChangeLivery({
+                            tractorLiveryId: c.tractorLiveryId,
+                            trailerLiveryId: c.trailerLiveryId,
+                            secondTrailerLiveryId: c.secondTrailerLiveryId,
+                          })
+                        }
+                        className="flex flex-1 items-center gap-2 text-left cursor-pointer disabled:cursor-not-allowed"
+                      >
+                        <div className="flex shrink-0 -space-x-1">
+                          <span
+                            className="h-4 w-4 rounded border border-white/25"
+                            style={{ backgroundColor: hexToCss(trLiv.baseColor) }}
+                          />
+                          <span
+                            className="h-4 w-4 rounded border border-white/25"
+                            style={{ backgroundColor: hexToCss(tlLiv.baseColor) }}
+                          />
+                        </div>
+                        <div>
+                          <div className="text-xs font-semibold text-slate-100">
+                            {c.name}
+                          </div>
+                          <div className="text-[11px] text-slate-400">
+                            {unlocked
+                              ? `${trLiv.name} · ${tlLiv.name}`
+                              : describeUnlockRule(c.unlock)}
+                          </div>
+                        </div>
+                      </button>
+                      {!unlocked ? (
+                        <Lock className="h-3.5 w-3.5 text-slate-400" />
+                      ) : !c.builtin ? (
+                        <button
+                          type="button"
+                          onClick={() => onDeleteConvoy(c.id)}
+                          className="flex h-6 w-6 items-center justify-center rounded border border-red-400/25 bg-red-500/10 text-red-300 hover:bg-red-500/25 cursor-pointer"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -754,19 +1202,19 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             {telemetry.scoreBreakdown ? (
               <>
                 <div className="mt-4 flex items-baseline justify-between border-y border-white/10 py-3">
-                  <span className="text-xs font-medium text-slate-400">
-                    Final Score
-                  </span>
+                  <div>
+                    <span className="text-xs font-medium text-slate-400">
+                      Final Score
+                    </span>
+                    <div className="font-mono-tabular text-xs text-emerald-400">
+                      {telemetry.scoreBreakdown.normalizedScore} / 1000 Normalized
+                    </div>
+                  </div>
                   <div className="flex items-baseline gap-2">
                     <span className="font-mono-tabular text-2xl font-bold text-slate-50">
                       {telemetry.scoreBreakdown.finalScore}
                     </span>
                     <span className="text-xs text-slate-400">pts</span>
-                    {telemetry.scoreBreakdown.rigMultiplier > 1 && (
-                      <span className="font-mono-tabular text-xs font-semibold text-amber-300">
-                        (×{telemetry.scoreBreakdown.rigMultiplier.toFixed(2)} B-Double)
-                      </span>
-                    )}
                   </div>
                 </div>
 
@@ -789,30 +1237,6 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                     </span>
                     <span className="font-mono-tabular text-emerald-400">
                       +{telemetry.scoreBreakdown.precisionBonus}
-                    </span>
-                  </div>
-                  <div className="flex justify-between text-slate-300">
-                    <span>Clean Road Bonus</span>
-                    <span
-                      className={`font-mono-tabular ${
-                        telemetry.scoreBreakdown.cleanRoadBonus > 0
-                          ? 'text-emerald-400'
-                          : 'text-slate-500'
-                      }`}
-                    >
-                      +{telemetry.scoreBreakdown.cleanRoadBonus}
-                    </span>
-                  </div>
-                  <div className="flex justify-between text-slate-300">
-                    <span>Safe Articulation Bonus</span>
-                    <span
-                      className={`font-mono-tabular ${
-                        telemetry.scoreBreakdown.safeArticulationBonus > 0
-                          ? 'text-emerald-400'
-                          : 'text-slate-500'
-                      }`}
-                    >
-                      +{telemetry.scoreBreakdown.safeArticulationBonus}
                     </span>
                   </div>
                   {telemetry.scoreBreakdown.offRoadPenalty > 0 && (
@@ -841,6 +1265,56 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                       </span>
                     </div>
                   )}
+                  {telemetry.scoreBreakdown.liquidDeliveredPercent !== undefined && (
+                    <div
+                      className={`flex justify-between ${
+                        telemetry.scoreBreakdown.spillPenalty > 0
+                          ? 'text-amber-300'
+                          : 'text-sky-300'
+                      }`}
+                    >
+                      <span>
+                        Liquid Retained ({telemetry.scoreBreakdown.liquidDeliveredPercent}%)
+                      </span>
+                      <span className="font-mono-tabular">
+                        {telemetry.scoreBreakdown.spillPenalty > 0
+                          ? `-${telemetry.scoreBreakdown.spillPenalty}`
+                          : '0 spill'}
+                      </span>
+                    </div>
+                  )}
+                  {telemetry.scoreBreakdown.rigMultiplier > 1 && (
+                    <div className="flex justify-between border-t border-white/8 pt-1.5 text-amber-300">
+                      <span>B-Double Multiplier</span>
+                      <span className="font-mono-tabular">
+                        ×{telemetry.scoreBreakdown.rigMultiplier.toFixed(2)}
+                      </span>
+                    </div>
+                  )}
+                  {telemetry.scoreBreakdown.weightMultiplier !== 1 && (
+                    <div className="flex justify-between text-sky-300">
+                      <span>
+                        Cargo ({CARGO_CATALOG[telemetry.payloadClass].shortLabel})
+                      </span>
+                      <span className="font-mono-tabular">
+                        ×{telemetry.scoreBreakdown.weightMultiplier.toFixed(2)}
+                      </span>
+                    </div>
+                  )}
+                  <div className="flex justify-between text-slate-300">
+                    <span>
+                      Clean Run Bonus ({telemetry.scoreBreakdown.cleanConditionsMet}/3)
+                    </span>
+                    <span
+                      className={`font-mono-tabular ${
+                        telemetry.scoreBreakdown.cleanRunBonus > 0
+                          ? 'text-emerald-400'
+                          : 'text-slate-500'
+                      }`}
+                    >
+                      +{telemetry.scoreBreakdown.cleanRunBonus}
+                    </span>
+                  </div>
                 </div>
 
                 <div className="mt-4 flex items-center justify-between border-t border-white/10 pt-3 text-xs text-slate-400">

@@ -1,10 +1,17 @@
 import { normalizeAngle } from './physics';
+import {
+  CARGO_CATALOG,
+  isDoubleTrailerId,
+  TRAILER_SPECS,
+  weightMultiplier as cargoWeightMultiplier,
+} from './rigSpecs';
 import { RouteDef, ScoreBreakdown, ScoreRank, TruckPhysicsState } from './types';
 
 export const OFF_ROAD_PENALTY_PER_SEC = 18;
 export const IMPACT_PENALTY = 120;
 export const JACKKNIFE_PENALTY = 80;
 export const DOUBLE_RIG_MULTIPLIER = 1.35;
+export const CLEAN_RUN_MULTIPLIER = 1.25;
 
 export function computeRouteParSec(route: RouteDef): number {
   let totalDist = 0;
@@ -24,6 +31,42 @@ export function computeRouteParSec(route: RouteDef): number {
   return Math.max(24, Math.round(effectiveDist / 4.8 + 12));
 }
 
+export function computeModifiers(state: TruckPhysicsState): {
+  rigMultiplier: number;
+  weightMultiplier: number;
+  cleanRunMultiplier: number;
+  conditionsMet: number;
+} {
+  const rigMultiplier = isDoubleTrailerId(state.trailerId)
+    ? DOUBLE_RIG_MULTIPLIER
+    : 1.0;
+  const cargo = CARGO_CATALOG[state.payloadClass] ?? CARGO_CATALOG.standard;
+  const weightMultiplier = cargoWeightMultiplier(cargo);
+  const cleanConditions = [
+    state.impacts === 0,
+    state.offRoadSeconds < 0.5,
+    state.jackknifeCount === 0,
+  ];
+  const liquidClean = !state.hasLiquidCargo || state.liquidSpilledFraction < 0.05;
+  const conditionsMet = cleanConditions.filter(Boolean).length;
+
+  const cleanRunMultiplier =
+    conditionsMet === 3 && liquidClean
+      ? CLEAN_RUN_MULTIPLIER
+      : conditionsMet >= 2 && liquidClean
+        ? 1.1
+        : conditionsMet === 3
+          ? 1.1
+          : 1.0;
+
+  return {
+    rigMultiplier,
+    weightMultiplier,
+    cleanRunMultiplier,
+    conditionsMet,
+  };
+}
+
 export function evaluateParkingPrecision(
   route: RouteDef,
   s: TruckPhysicsState,
@@ -41,10 +84,15 @@ export function evaluateParkingPrecision(
     };
   };
 
+  const spec = TRAILER_SPECS[s.trailerId] ?? TRAILER_SPECS.box_van;
+  const leadMidOffset = s.hasSecondTrailer
+    ? 2.5
+    : spec.axle.kingpinToAxleM * 0.375;
+
   const fx2 = Math.sin(s.trailerYaw);
   const fz2 = Math.cos(s.trailerYaw);
-  const trailerCenterX = s.trailerX + fx2 * (s.hasSecondTrailer ? 2.5 : 3.15);
-  const trailerCenterZ = s.trailerZ + fz2 * (s.hasSecondTrailer ? 2.5 : 3.15);
+  const trailerCenterX = s.trailerX + fx2 * leadMidOffset;
+  const trailerCenterZ = s.trailerZ + fz2 * leadMidOffset;
 
   let posErrorNorm = 0;
   let yawErrorRad = Math.abs(normalizeAngle(s.trailerYaw - t.yaw));
@@ -84,9 +132,8 @@ export function computeLiveScore(params: {
   route: RouteDef;
   state: TruckPhysicsState;
   elapsedSec: number;
-  isDouble: boolean;
 }): number {
-  const { route, state, elapsedSec, isDouble } = params;
+  const { route, state, elapsedSec } = params;
   const parSec = computeRouteParSec(route);
   const timeComponent =
     elapsedSec <= parSec
@@ -98,23 +145,29 @@ export function computeLiveScore(params: {
   );
   const impactPenalty = state.impacts * IMPACT_PENALTY;
   const jackknifePenalty = state.jackknifeCount * JACKKNIFE_PENALTY;
+  const spillPenalty = state.hasLiquidCargo
+    ? Math.round(state.liquidSpilledFraction * 450)
+    : 0;
 
-  const raw = Math.max(
-    0,
-    1000 + timeComponent - offRoadPenalty - impactPenalty - jackknifePenalty,
+  const subtotal = Math.max(
+    100,
+    1000 + timeComponent - offRoadPenalty - impactPenalty - jackknifePenalty - spillPenalty,
   );
-  const mult = isDouble ? DOUBLE_RIG_MULTIPLIER : 1.0;
-  return Math.round(raw * mult);
+  const { rigMultiplier, weightMultiplier, cleanRunMultiplier } =
+    computeModifiers(state);
+  const afterRig = Math.round(subtotal * rigMultiplier);
+  const afterLoad = Math.round(afterRig * weightMultiplier);
+  const cleanRunBonus = Math.round(afterLoad * (cleanRunMultiplier - 1));
+  return afterLoad + cleanRunBonus;
 }
 
 export function computeScoreBreakdown(params: {
   route: RouteDef;
   state: TruckPhysicsState;
   elapsedSec: number;
-  isDouble: boolean;
   precisionPercent: number;
 }): ScoreBreakdown {
-  const { route, state, elapsedSec, isDouble, precisionPercent } = params;
+  const { route, state, elapsedSec, precisionPercent } = params;
   const parSec = computeRouteParSec(route);
 
   const baseScore = 1000;
@@ -124,41 +177,63 @@ export function computeScoreBreakdown(params: {
       : Math.max(0, Math.round(110 - (elapsedSec - parSec) * 4));
 
   const precisionBonus = Math.round((precisionPercent / 100) * 250);
-  const cleanRoadBonus =
-    state.impacts === 0 && state.offRoadSeconds < 0.5 ? 250 : 0;
-  const safeArticulationBonus = state.jackknifeCount === 0 ? 100 : 0;
 
   const offRoadPenalty = Math.round(
     state.offRoadSeconds * OFF_ROAD_PENALTY_PER_SEC,
   );
   const impactPenalty = state.impacts * IMPACT_PENALTY;
   const jackknifePenalty = state.jackknifeCount * JACKKNIFE_PENALTY;
+  const spillPenalty = state.hasLiquidCargo
+    ? Math.round(state.liquidSpilledFraction * 450)
+    : 0;
 
   const subtotal = Math.max(
     100,
     baseScore +
       timeBonus +
-      precisionBonus +
-      cleanRoadBonus +
-      safeArticulationBonus -
+      precisionBonus -
       offRoadPenalty -
       impactPenalty -
-      jackknifePenalty,
+      jackknifePenalty -
+      spillPenalty,
   );
 
-  const rigMultiplier = isDouble ? DOUBLE_RIG_MULTIPLIER : 1.0;
-  const finalScore = Math.round(subtotal * rigMultiplier);
+  const {
+    rigMultiplier,
+    weightMultiplier,
+    cleanRunMultiplier,
+    conditionsMet,
+  } = computeModifiers(state);
+
+  const afterRig = Math.round(subtotal * rigMultiplier);
+  const afterLoad = Math.round(afterRig * weightMultiplier);
+  const cleanRunBonus = Math.round(afterLoad * (cleanRunMultiplier - 1));
+  const finalScore = afterLoad + cleanRunBonus;
+
+  const maxPossibleScore = Math.round(
+    (1000 + 450 + 250) * rigMultiplier * weightMultiplier * CLEAN_RUN_MULTIPLIER,
+  );
+  const normalizedScore = Math.max(
+    0,
+    Math.min(1000, Math.round((finalScore / maxPossibleScore) * 1000)),
+  );
 
   let rank: ScoreRank = 'C';
   let stars: 1 | 2 | 3 = 1;
+  const lowSpill = !state.hasLiquidCargo || state.liquidSpilledFraction < 0.08;
 
-  if (finalScore >= 1650 && state.impacts === 0 && state.offRoadSeconds < 1.0) {
+  if (
+    normalizedScore >= 820 &&
+    state.impacts === 0 &&
+    state.offRoadSeconds < 0.5 &&
+    lowSpill
+  ) {
     rank = 'S';
     stars = 3;
-  } else if (finalScore >= 1320 && state.impacts <= 1) {
+  } else if (normalizedScore >= 680 && state.impacts <= 1) {
     rank = 'A';
     stars = 3;
-  } else if (finalScore >= 940) {
+  } else if (normalizedScore >= 520) {
     rank = 'B';
     stars = 2;
   }
@@ -167,15 +242,26 @@ export function computeScoreBreakdown(params: {
     baseScore,
     timeBonus,
     precisionBonus,
-    cleanRoadBonus,
-    safeArticulationBonus,
     offRoadPenalty,
     impactPenalty,
     jackknifePenalty,
+    spillPenalty,
+    subtotal,
     rigMultiplier,
+    weightMultiplier,
+    afterRig,
+    afterLoad,
+    cleanRunMultiplier,
+    cleanRunBonus,
     finalScore,
+    maxPossibleScore,
+    normalizedScore,
     stars,
     rank,
     precisionPercent,
+    cleanConditionsMet: conditionsMet,
+    liquidDeliveredPercent: state.hasLiquidCargo
+      ? Math.round(state.liquidFillLevel * 100)
+      : undefined,
   };
 }

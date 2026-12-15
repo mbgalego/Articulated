@@ -15,6 +15,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { WEATHER_PRESETS } from '../game/environment';
 import { TruckSceneManager } from '../game/TruckSceneManager';
 import {
   EditorSelection,
@@ -22,6 +23,7 @@ import {
   ObstacleDef,
   ObstacleKind,
   RouteDef,
+  WeatherType,
 } from '../game/types';
 
 interface LevelEditorProps {
@@ -68,6 +70,15 @@ const BIOMES: RouteDef['environmentTint'][] = [
   'ridge',
   'night_port',
   'night_mountain',
+];
+
+const WEATHER_OPTIONS: WeatherType[] = [
+  'clear',
+  'fog',
+  'rain',
+  'storm',
+  'snow',
+  'blizzard',
 ];
 
 export const LevelEditor: React.FC<LevelEditorProps> = ({
@@ -307,7 +318,7 @@ export const LevelEditor: React.FC<LevelEditorProps> = ({
           width: curr.width,
         }
       : {
-          x: Math.min(90, curr.x + 14),
+          x: Math.min(155, curr.x + 14),
           y: curr.y,
           z: curr.z,
           width: curr.width,
@@ -507,6 +518,77 @@ export const LevelEditor: React.FC<LevelEditorProps> = ({
               </div>
             </div>
 
+            <div>
+              <div className="flex items-center justify-between text-xs font-medium text-slate-400">
+                <span>Weather</span>
+                {draft.weather && draft.weather.type !== 'clear' && (
+                  <span className="font-mono-tabular text-amber-300">
+                    {Math.round(draft.weather.intensity * 100)}%
+                  </span>
+                )}
+              </div>
+              <div className="mt-1.5 grid grid-cols-3 gap-1.5">
+                {WEATHER_OPTIONS.map((w) => {
+                  const active = (draft.weather?.type ?? 'clear') === w;
+                  return (
+                    <button
+                      key={w}
+                      type="button"
+                      onClick={() =>
+                        commitDraft(
+                          (prev) => ({
+                            ...prev,
+                            weather: {
+                              type: w,
+                              intensity:
+                                w === 'clear'
+                                  ? 0
+                                  : prev.weather && prev.weather.type !== 'clear'
+                                    ? prev.weather.intensity
+                                    : 0.7,
+                            },
+                          }),
+                          selected,
+                          false,
+                        )
+                      }
+                      className={`rounded-md border px-2 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                        active
+                          ? 'border-sky-400/80 bg-sky-500/20 text-sky-300'
+                          : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10'
+                      }`}
+                    >
+                      {WEATHER_PRESETS[w].name}
+                    </button>
+                  );
+                })}
+              </div>
+              {draft.weather && draft.weather.type !== 'clear' && (
+                <input
+                  type="range"
+                  min={0.15}
+                  max={1}
+                  step={0.05}
+                  value={draft.weather.intensity}
+                  onChange={(e) => {
+                    const intensity = Number(e.target.value);
+                    commitDraft(
+                      (prev) => ({
+                        ...prev,
+                        weather: {
+                          type: prev.weather?.type ?? 'rain',
+                          intensity,
+                        },
+                      }),
+                      selected,
+                      false,
+                    );
+                  }}
+                  className="mt-2 w-full accent-sky-400"
+                />
+              )}
+            </div>
+
             <div className="border-t border-white/10 pt-2.5">
               <div className="font-mono-tabular text-xs text-slate-400">
                 {spine.length} Road Points · {draft.pads.length} Pads · {draft.obstacles.length} Obstacles
@@ -528,7 +610,7 @@ export const LevelEditor: React.FC<LevelEditorProps> = ({
                           [
                             ...(prev.roadSpines[0] ?? []),
                             {
-                              x: Math.min(88, last.x + 16),
+                              x: Math.min(155, last.x + 16),
                               y: last.y,
                               z: last.z,
                               width: last.width,
