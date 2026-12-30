@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { TractorModelRefs, TrailerModelRefs } from './models';
 import { LiveryDef } from './types';
+import { assetUrl } from './assetUrl';
 
 const gltfLoader = new GLTFLoader();
 
@@ -141,7 +142,7 @@ export async function loadGlbTractorModel(
   maxAnisotropy: number,
   livery?: LiveryDef,
 ): Promise<TractorModelRefs> {
-  const gltf = await gltfLoader.loadAsync(url);
+  const gltf = await gltfLoader.loadAsync(assetUrl(url));
   const root = gltf.scene;
   root.rotation.order = 'YXZ';
   root.updateMatrixWorld(true);
@@ -195,7 +196,7 @@ export async function loadGlbTrailerModel(
   maxAnisotropy: number,
   livery?: LiveryDef,
 ): Promise<TrailerModelRefs> {
-  const gltf = await gltfLoader.loadAsync(url);
+  const gltf = await gltfLoader.loadAsync(assetUrl(url));
   const root = gltf.scene;
   root.rotation.order = 'YXZ';
   const {
@@ -228,8 +229,8 @@ export async function loadGlbDoubleTrailerModel(
   secondLivery?: LiveryDef,
 ): Promise<TrailerModelRefs> {
   const [leadGltf, pupGltf] = await Promise.all([
-    gltfLoader.loadAsync(leadUrl),
-    gltfLoader.loadAsync(pupUrl),
+    gltfLoader.loadAsync(assetUrl(leadUrl)),
+    gltfLoader.loadAsync(assetUrl(pupUrl)),
   ]);
 
   const root = leadGltf.scene;
