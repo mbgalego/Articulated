@@ -588,7 +588,7 @@ export class TruckSceneManager {
       if (!this.tractorRefs) {
         swapIn(createTractorModel('long_nose', this.textures, livery, maxAniso));
       }
-      loadGlbTractorModel('/models/tractor.glb', maxAniso, livery)
+      loadGlbTractorModel('models/tractor.glb', maxAniso, livery)
         .then((refs) => {
           if (this.disposed || seq !== this.tractorLoadSeq) {
             this.disposeObjectGroup(refs.root, refs.decalTextures);
@@ -647,13 +647,13 @@ export class TruckSceneManager {
       const loaderPromise =
         id === 'glb_double'
           ? loadGlbDoubleTrailerModel(
-              '/models/trailer_1.glb',
-              '/models/trailer_2.glb',
+              'models/trailer_1.glb',
+              'models/trailer_2.glb',
               maxAniso,
               livery,
               secondLivery,
             )
-          : loadGlbTrailerModel('/models/trailer.glb', maxAniso, livery);
+          : loadGlbTrailerModel('models/trailer.glb', maxAniso, livery);
 
       loaderPromise
         .then((refs) => {
